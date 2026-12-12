@@ -14,7 +14,7 @@ that go into the initramfs. Nothing in it is ever committed. It is filled by
 | Path | Ends up in the initramfs as | Made by | Without it |
 |---|---|---|---|
 | `apple/j417-mtfw.bin` | `/lib/firmware/apple/j417-mtfw.bin` | `firmware/mtfw.py` from `J417_Multitouch.im4p` (iPadOS 27.2.1, 24B156) | no touch |
-| `apple/t8027-usb3-sram.bin` | `/lib/firmware/apple/t8027-usb3-sram.bin` | `firmware/usb3-sram.py` from the `AppleT8027TypeCPhy` kext of iPadOS 18.6.2 (22G100) | USB-C port without SuperSpeed |
+| `apple/t8027-usb3-sram.bin` | `/lib/firmware/apple/t8027-usb3-sram.bin` | `firmware/usb3-sram.py` from the `AppleT8027TypeCPhy` kext of iPadOS 27.2.1 (24B156) | USB-C port without SuperSpeed |
 | `brcm/` (copied recursively) | `/lib/firmware/brcm/` | renamed from your iPad's own iPadOS system volume: `brcmfmac4378b1-pcie.apple,mulana.{bin,clm_blob,txcap_blob}`, `brcmfmac4378b1-pcie.apple,mulana-GODF-{u,m}-{4.3,4.5}.txt`, `brcmbt4378b1-apple,mulana-{u,m}.{bin,ptb}` | no Wi-Fi, no Bluetooth |
 | `a12z-root.extents` | `/etc/a12z-root.extents`, plus `/bin/a12z-dmlinear` | install procedure (extent dump of `a12z-root.img`) | initramfs stays in its shell on the USB ACM console; no switch to the Debian root |
 
@@ -25,10 +25,15 @@ Rules:
 - `a12z-root.extents` must contain a `store` line, an `ext4` line and `ext` lines in the format
   described at the top of `initramfs/a12z-dmlinear.c`; otherwise the build stops. It belongs to
   one device and one copy of the image: dump it again after anything moves the image file.
-- Other files in `FW_DIR` are ignored.
+- Other files in `FW_DIR` are ignored by the initramfs build.
 - After changing anything in `FW_DIR`, run `pack.sh` again; `out/initramfs/CONTENTS.txt` lists
   what went in.
 
-Not in `FW_DIR`: the iBSS and DeviceTree im4p files (`IBSS_IM4P`, `DT_IM4P` for `pack.sh`), the
-GPU/SIO firmware and the personalised ticket (sent at boot time), and the AVD firmware (built from
-source by `build-avd-fw.sh`).
+`scripts/fetch-firmware.sh` also keeps its downloads here, one directory per iPadOS build
+(`22G100__iPad8,9/`, `24B156__iPad8,9/`, `20G81__iPad8,9/`), and its conversions in `out/`.
+`pack.sh` takes `out/iBSS.patched.raw` and the 24B156 DeviceTree from there, and the boot scripts
+take the GPU and SIO firmware from there. `fetch-firmware.sh` copies the touch and USB3 files into
+`apple/` itself; `brcm/` and `a12z-root.extents` are yours to add.
+
+Not in `FW_DIR`: the personalised ticket (see `scripts/boot/config.env.example`) and the AVD firmware
+(built from source by `build-avd-fw.sh`).

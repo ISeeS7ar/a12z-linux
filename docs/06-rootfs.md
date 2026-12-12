@@ -4,11 +4,12 @@ This step builds the ext4 image that [05-storage.md](05-storage.md) writes into 
 configures it so that it ends up like the author's running system.
 
 **Honest state:** the author built his root once with an earlier version of `build-rootfs.sh`
-(RUN484) and then configured everything **by hand on the device** over two weeks. The scripts here
+and then configured everything **by hand on the device** over two weeks. The scripts here
 reproduce that: `build-rootfs.sh` is the author's script with a variable user name and the
 device's package list, and `configure.sh` performs the manual steps, with files taken from a
-snapshot of the running iPad (2026-12-12). **The root file system has never been rebuilt from
-scratch with these scripts.** See `STATUS-install.md` for which step is which.
+snapshot of the running iPad (2026-12-12). The scripts have been run from scratch once and
+produced an image with the device's package set, but **that image has not been written to a
+device or booted.** See `STATUS-install.md` for which step is which.
 
 ## 6.1 Requirements
 
@@ -20,8 +21,8 @@ scratch with these scripts.** See `STATUS-install.md` for which step is which.
 
 | File | From | Without it |
 |---|---|---|
-| `mesa-g11.tar.gz` | the Mesa build of this repository (contains `opt/mesa-g11`) | GNOME runs on Debian's Mesa, i.e. software rendering |
-| `j417-mtfw.bin` | `firmware/mtfw.py` from your own IPSW's touch firmware | touch does not come back after sleep (the initramfs copy covers normal boots) |
+| `mesa-g11.tar.gz` | the Mesa build of this repository, `out/mesa/mesa-g11.tar.gz` (contains `opt/mesa-g11`) | GNOME runs on Debian's Mesa, i.e. software rendering |
+| `j417-mtfw.bin` | `scripts/fetch-firmware.sh` (`$FW_DIR/apple/j417-mtfw.bin`) | touch does not come back after sleep (the initramfs copy covers normal boots) |
 | `iosfw/wifi-4378b1/` | your iPad's own iPadOS system volume, `System/Library/DriverExtensions/com.apple.DriverKit-AppleBCMWLAN.dext/Firmware/C-4378__s-B1/` (files `mulana.trx`, `mulana.clmb`, `mulana.txcb`, `P-mulana_M-*_V-*__m-*.txt`) | no Wi-Fi |
 | `iosfw/bt/` | same volume, `usr/share/firmware/bluetooth/BCM4378B1_*_PCIE_MulanA_*` | no Bluetooth |
 | `adaptive-brightness@dmy3k.github.io.v34.zip` | the GNOME extension | downloaded from extensions.gnome.org |
@@ -48,8 +49,8 @@ package with its version), `SHA256SUMS`.
 | `A12Z_LOCALES` | `en_US.UTF-8` | first one becomes `LANG` |
 | `A12Z_XKBLAYOUT` | `us` | the author uses `at` (console layout; the author's GNOME input source was also `at`) |
 | `SIZE` | `9G` | ext4 size while building |
-| `SHRINK_TO` | `4G` | shrunk size that is copied to the iPad; empty disables. The author's root used about 2.4 GB in RUN484; with the full package list it is larger, raise this if `resize2fs` refuses |
-| `CONFIGURE` | `1` | `0` skips `configure.sh` (gives the plain RUN484-style root) |
+| `SHRINK_TO` | `4G` | shrunk size that is copied to the iPad; empty disables. The image of the from-scratch run used 2.9 GB; raise this if `resize2fs` refuses |
+| `CONFIGURE` | `1` | `0` skips `configure.sh` (gives the plain root the author started from) |
 | `A12Z_INPUTS` | `rootfs/inputs` | see above |
 | `DOCKER` | `docker` | |
 
@@ -81,8 +82,8 @@ ones below. It contains the build tools `configure.sh` needs on the device (gcc,
 ninja-build, pkg-config, libva-dev, libdrm-dev, ladspa-sdk) and the tools the author installed for
 work on the device (apitrace, linux-perf, strace, tcpdump, evtest, gpiod, v4l-utils, vainfo,
 glmark2-es2-wayland, gstreamer, ffmpeg). The first image on the iPad was built with a much shorter
-list; the rest was installed later with `apt`. A build from this list has not been done; package
-versions will be whatever trixie has on the day you build.
+list; the rest was installed later with `apt`. Package versions will be whatever trixie has on the
+day you build.
 
 ### Optional, not installed
 
@@ -108,7 +109,7 @@ versions will be whatever trixie has on the day you build.
 | 3 | Add the user to the group `pipewire` if it exists | author's command history |
 | 4 | Swap: `fallocate -l 2G /swapfile; chmod 600; mkswap`, fstab `/swapfile none swap sw,pri=10 0 0`, plus the `swapspace` package | author's commands; in image mode a one-shot `a12z-swapfile.service` does it after the first-boot grow (2 GiB would not fit the shrunk image) |
 | 5 | Enable `a12z-gpu-thermal`, `a12z-input-boost`, `a12z-powerkey`, `a12z-udc-guard`, `j417-rotate`, `swapspace`; unmask `sleep.target`/`suspend.target` (no-op on a fresh system) | the device's list of enabled units |
-| 6 | Build and install the VA-API driver: AsahiLinux/asahi-va-driver commit `60e1558f1585ebc9519843cb753e957a7cbb1373` (2.0), `meson setup build && meson install -C build` to `/usr/lib/aarch64-linux-gnu/dri/asahi_drv_video.so` | author's command history (RUN525; he copied the source over instead of downloading it) |
+| 6 | Build and install the VA-API driver: AsahiLinux/asahi-va-driver commit `60e1558f1585ebc9519843cb753e957a7cbb1373` (2.0), `meson setup build && meson install -C build` to `/usr/lib/aarch64-linux-gnu/dri/asahi_drv_video.so` | author's command history (he copied the source over instead of downloading it) |
 | 7 | Mesa: untar `mesa-g11.tar.gz` to `/`, `/etc/ld.so.conf.d/00-mesa-g11.conf` (`/opt/mesa-g11/lib`), copy the build's `asahi_icd.aarch64.json` to `/etc/vulkan/icd.d/`, `ldconfig` | author's commands |
 | 8 | Firmware from your device: touch firmware to `/lib/firmware/apple/j417-mtfw.bin`; Wi-Fi/BT files renamed into `/lib/firmware/brcm/` (`brcmfmac4378b1-pcie.apple,mulana.*`, `brcmbt4378b1-apple,mulana-{u,m}.{bin,ptb}`) | the author's `/root/fwinst.sh` from the device |
 | 9 | GNOME: install the Adaptive Brightness extension v34 into the user's `~/.local/share/gnome-shell/extensions/`, and set the hardware-related settings (table 6.6) | author's commands; values from the device's dconf dump |
@@ -154,7 +155,7 @@ From the device's `/usr/local/bin` and `/usr/local/sbin`:
 
 - `testpat.py` (test picture for display CRC experiments), `*.bak-pre-*`, `__pycache__/`.
 - `j417amp.py`: userspace amplifier initialisation from before the kernel driver existed; its service
-  was removed in RUN499. It writes GPIO registers through `/dev/mem`. Not used by anything.
+  was removed later. It writes GPIO registers through `/dev/mem`. Not used by anything.
 
 From the author's repository overlay: the experiment scripts (`amp.py`, `ampmaster.py`,
 `ampsearch.py`, `combo.py`, `cut2.py`, `cut4.py`, `dispdump.py`, `fhtest.py`, `fmtcycle.py`,

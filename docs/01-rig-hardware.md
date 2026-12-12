@@ -9,9 +9,9 @@ This page describes the **simple rig**: a stock RP2350 board and ordinary cables
 The author's own rig adds USB-PD circuitry so that DFU can be entered without touching the iPad; it is
 described in [appendix-autodfu-rig.md](appendix-autodfu-rig.md).
 
-> Status: the author has so far booted **only through the AutoDFU rig**. The simple rig below is
-> derived from the same exploit firmware and from the upstream usbliter8 instructions, but has not
-> been run by the author in exactly this form. See [../STATUS-boot.md](../STATUS-boot.md).
+> Status: the author enters DFU and powers the iPad **through the AutoDFU rig**. The simple rig below
+> uses the same board and the same exploit firmware, but a board without the rig's circuitry and DFU
+> entered by buttons have not been run by the author. See [../STATUS-boot.md](../STATUS-boot.md).
 
 ## 1.1 Parts
 

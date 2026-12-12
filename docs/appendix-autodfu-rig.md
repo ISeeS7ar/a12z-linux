@@ -97,8 +97,7 @@ with `CPLUS_INCLUDE_PATH=/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr
 
 **Reproducibility caveat:** the author's scripts flash a historical wrapper image
 (SHA-256 `c404ec91b0ad4838933a93974337fe1e0f25d1dbc437c9fe4742c7ac4c6735c6`, built 2026-08-30). No
-current build reproduces this hash and the source has changed since (for example the `pdoffer` command
-of RUN516). The boot flow uses only the PD/AutoDFU commands `safe`, `status`, `dfutry mon=0` and
+current build reproduces this hash and the source has changed since (for example the `pdoffer` command). The boot flow uses only the PD/AutoDFU commands `safe`, `status`, `dfutry mon=0` and
 `usbdetect`. A wrapper built from today's source has not been used for a boot.
 
 First flash: hold BOOTSEL while plugging the board in, then `picotool load -v -x build/rp2350_pd.uf2`
@@ -151,7 +150,7 @@ initramfs (`A12Z_UP initramfs`, exit 3). Only a live Linux can be left by watchd
   (about 30 s), iBSS upload 51 s, recovery +4 s, devicetree/trustcache about 2 s, kernelcache (14.5 MB)
   about 57 s, `bootx_hold` at about 150 s; HOLDCMD adds about 1 minute. About 5 minutes from start to ssh.
   A failed exploit shows the status device at about 64 s; every failed try costs 3-4 minutes more.
-- RUN483-RUN499 (28 reboots): 18 first try, 4 second, 5 third, 1 failed four times; about 60 % per try.
+- An early series of 28 reboots: 18 first try, 4 second, 5 third, 1 failed four times; about 60 % per try.
 - 78 later run logs: 53 first try, 13 second, 4 third, 5 fourth, 3 failed all four, 1 without
   result; about 61 % per try. Failure reasons: 34x `status_device` (exploit failed, "cannot re-discover"),
   7x `RebootFreeDfuError` (AutoDFU not verified in 240 s), 7x `RuntimeError('RP2350 ...` (BOOTSEL/port not

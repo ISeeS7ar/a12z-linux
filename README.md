@@ -86,10 +86,21 @@ Work through the documents in order.
 ## How far this has been reproduced
 
 The author's device runs exactly these kernel, m1n1 and device tree sources. The scripts in this
-repository are cleaned-up versions of what was used; not every step has been run again from scratch in
-its cleaned form. `STATUS-build.md`, `STATUS-boot.md` and `STATUS-install.md` say for each step whether
-it is identical to the working flow, scripted but not yet rerun, or manual. Read them before relying on
-a step.
+repository are cleaned-up versions of what was used.
+
+- **Run again from scratch in this form:** the firmware download, the whole build (kernel, m1n1, video
+  decoder firmware, initramfs, boot set, Mesa) and the root file system build. The boot set built that
+  way was booted on the author's iPad and passed his regression checks; the Mesa libraries came out
+  byte-identical to the ones on his device.
+- **Run on the device in this form:** `scripts/boot/boot.sh` from the pwned DFU onwards (iBSS, images,
+  GPU and SIO firmware, `bootx`).
+- **Not run again in this form:** the storage steps (done once, by hand, with the commands the scripts
+  contain), writing and booting the freshly built root file system, fetching a new ticket, and getting
+  into pwned DFU with a plain board after entering DFU by hand (the author's automated rig does that
+  part for him).
+
+`STATUS-build.md`, `STATUS-boot.md` and `STATUS-install.md` say this for each step. Read them before
+relying on a step.
 
 ## Credits
 

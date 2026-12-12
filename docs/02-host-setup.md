@@ -9,7 +9,7 @@ are listed at the end.
 | Tool | Version seen by the author | Used for |
 |---|---|---|
 | Homebrew | under `/opt/homebrew` (`/opt/homebrew/bin/brew`) | everything below |
-| `ipsw` (blacktop/ipsw) | 3.1.696 on the author's second Mac; the boot host's version was not recorded | partial downloads from Apple's CDN, `img4 im4p extract`, `img4 create`, `kernel dec`, `kernel extract` |
+| `ipsw` (blacktop/ipsw) | 3.1.758 on the boot host (3.1.696 on the author's second Mac) | partial downloads from Apple's CDN, `img4 im4p extract`, `img4 create`, `kernel dec`, `kernel extract` |
 | `irecovery` (libirecovery) | 1.3.1 | uploads and commands in iBoot recovery |
 | `idevicerestore` | built from source, commit `1e04e19` | only once per device, `-t` to fetch the APTicket |
 | `picotool` | 2.3.0 per the project notes (2.2.0 seen on the second Mac) | flashing the RP2350 |

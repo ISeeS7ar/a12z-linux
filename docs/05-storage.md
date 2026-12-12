@@ -78,8 +78,7 @@ cd scripts/install
 | `da_block_mount.c` | `clang -framework DiskArbitration -framework CoreFoundation -o da_block_mount da_block_mount.c` | refuses every new mount on the Mac except the volume named in `ALLOW_VOLNAME`, so macOS never mounts the iPadOS volumes |
 | `initramfs/a12z-dmlinear.c` | `gcc -static -O2 -Wall -o a12z-dmlinear a12z-dmlinear.c`, run inside the `a12z-builder` container (arm64); an earlier build used `aarch64-linux-gnu-gcc -O2 -static -Wall ...` followed by `aarch64-linux-gnu-strip` | static helper in the initramfs that creates the dm-linear device after checking the extent list |
 
-The project's dossier lists these build commands as "not recorded"; they were found later in the
-author's command history and are reproduced here. The comments of the two macOS tools were
+The build commands are from the author's command history. The comments of the two macOS tools were
 cleaned up for this repository; `da_block_mount.c` also lost an unused function and its refusal
 message was renamed. The logic is unchanged.
 
@@ -94,7 +93,8 @@ Back up the iPad. Check that iPadOS has enough free space for the reserve you ch
 
 ### Step 1: boot the diagnostic initramfs, connect to the Mac
 
-Boot Linux with `a12z_root=0` (see the boot documentation), then move the USB-C cable from the rig
+Boot Linux into the initramfs (see the boot documentation; a boot set packed without an extent file
+stays there by itself, otherwise pack with `EXTRA_BOOTARGS=a12z_root=0`), then move the USB-C cable from the rig
 to the Mac. The ACM console appears as `/dev/cu.usbmodem*` on the Mac.
 
 Long lines typed into the ACM console get garbled at High-Speed. Keep lines short, or send them
@@ -197,7 +197,7 @@ Boot the diagnostic initramfs again (`a12z_root=0`), connect the iPad to the Mac
 scripts/install/30-write-rootfs.sh rootfs/out/a12z-rootfs.ext4
 ```
 
-What it does, following the author's `run484-write.sh`:
+What it does, following the script the author used for his one write:
 
 1. Checks that the file's extents are still the ones dumped in step 5 (this check before writing is
    an addition of this repository).
@@ -213,9 +213,10 @@ Then detach as in step 6.
 
 ### Step 9: put the extent file into the initramfs
 
-Copy `$WORK/a12z-root.extents` to `rootfs/out/a12z-root.extents`. `pack.sh` puts
-`initramfs/a12z-dmlinear` to `/bin/a12z-dmlinear` and the extent file to `/etc/a12z-root.extents`
-in the initramfs if the extent file exists. Pack a new boot set (see the boot documentation).
+Copy `$WORK/a12z-root.extents` to `$FW_DIR/a12z-root.extents` (default `fw/a12z-root.extents` in
+the repository). `pack.sh` then compiles `initramfs/a12z-dmlinear.c` to `/bin/a12z-dmlinear` and
+puts the extent file to `/etc/a12z-root.extents` in the initramfs. Pack a new boot set
+(`scripts/build/pack.sh`, see [04-building.md](04-building.md#49-boot-set-packsh)).
 
 The extent file and the boot set built from it are **device-bound**: they describe physical NAND
 offsets of your iPad. Never publish or commit them.
@@ -288,7 +289,7 @@ The author's own extent file predates the `store`/`ext4` lines; they were added 
 - `diskutil unmount` is refused while the Mac is locked; use `diskutil unmount force`.
 - The reserve is taken from iPadOS at once. Make sure iPadOS keeps enough free space.
 - Exploit rig: if USB PD works but the iPad's USB does not answer, check the ground connection first
-  (the author hit a loose GND in RUN484).
+  (the author hit a loose GND once).
 
 ## 5.9 Removing Linux again
 

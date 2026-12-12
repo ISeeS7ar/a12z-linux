@@ -1,10 +1,11 @@
 # 7. Booting Linux (manual DFU, plain RP2350 board)
 
-> **Status: derived, not yet run by the author in this exact form.** Every boot the author made went
-> through the automated AutoDFU rig ([appendix-autodfu-rig.md](appendix-autodfu-rig.md)). The flow below
-> uses the same passthrough firmware and the same host-side steps after the exploit, but DFU entered by
-> buttons, a plain board, and `scripts/boot/boot.sh` have not been tested by the author. What is shared
-> with the tested flow and what is not is listed in [../STATUS-boot.md](../STATUS-boot.md).
+> **Status:** `scripts/boot/boot.sh` has been run on the author's device from the pwned DFU onwards
+> (iBSS upload, images, GPU/SIO firmware, `bootx`, ssh check): it booted Linux on the first try. What
+> has **not** been tested is how you get there without the author's automated rig
+> ([appendix-autodfu-rig.md](appendix-autodfu-rig.md)): DFU entered by buttons and a plain board
+> without the rig's circuitry. The author regards these as equivalent and did not test them
+> separately. Details in [../STATUS-boot.md](../STATUS-boot.md).
 
 ## 7.1 What you need
 
@@ -22,11 +23,9 @@
   | `kernelcache.img4` | `rkrn` IMG4: m1n1 + bootargs + device tree blob + `Image.gz` + initramfs |
   | `BOOTARGS.txt` | optional, printed for reference |
 
-  These are produced by the image build (`pack.sh` and the kernel/m1n1 docs of this repository). The
-  author's current working set used these bootargs:
-  `earlycon console=tty0 ignore_loglevel panic=0 clk_ignore_unused agx.autostart=1 agx.stop_before_init=0 agx.init_every=0 agx.rn_blocks=256 agx.pipeline=2 agx.ktrace=0 agx.cached=63 agx.rn_blocks=512`.
-  iBoot rejects a kernelcache whose size is a multiple of 64 bytes ("Kernelcache image not valid"); the
-  author's rebuild script then appends a blank to the bootargs and repacks.
+  `scripts/build/pack.sh` produces exactly this directory as `out/boot/<BOOTSET>/`
+  ([04-building.md](04-building.md#49-boot-set-packsh)); set `IMAGES_DIR` in `config.env` to
+  `<repository>/out/boot`. The boot arguments and the speaker switch are described there too.
 
 ### On the iPad
 
@@ -36,7 +35,7 @@
   does not matter for the tethered iBSS; it matters for the ticket only in that Apple must still
   sign 24B156.
 - Unlock it once after a restart (AFU) if you want iPadOS to appear on USB as `05ac:12ab`; the exploit
-  itself works before the first unlock too (BFU exploits succeeded/457).
+  itself works before the first unlock too (exploits before the first unlock succeeded).
 - Charge it first: the battery drains on the rig.
 - The Debian root needs a one-time APFS volume with the root image (see the storage docs); initramfs-only
   boot sets do not.

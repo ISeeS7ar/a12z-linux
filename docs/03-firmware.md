@@ -12,7 +12,7 @@ Source: the repository `Pauli1Go/usbliter8-t8027`, a fork of
 [burnegg/usbliter8-t8027](https://github.com/burnegg/usbliter8-t8027) (upstream base commit
 `05e3a8dbfff068758a6dbafa8d28e683f5d34590`), branch `passthrough`. On top of upstream it carries:
 
-- the T8027 handler-slot fix (without it every custom request hits the ROM handler/446),
+- the T8027 handler-slot fix (without it every custom request hits the ROM handler),
 - the `CUSTOM_READBACK` request,
 - the passthrough: after a successful exploit the board exposes the pwned iPad on its own USB-C port, so
   `irecovery` and the scripts here work without moving a cable; on failure it exposes a status device
@@ -65,7 +65,7 @@ cmake --build build-pt264 -j8                            # -> build-pt264/usblit
 | `PICO_BOARD` | `waveshare_rp2350_usb_a` | the board; selects `boards/waveshare_rp2350_usb_a.cmake` (PIO-USB on GPIO12/13) |
 | `USBLITER8_PASSTHROUGH` | `1` | proxy + status device; without it the board only runs the exploit and the computer never sees the iPad through it |
 | `USBLITER8_RP2350_SYS_KHZ` | `264000` | upstream default for T8027; 216 MHz passthrough builds reached PWND only 1 of 5 times. The firmware drops to 156 MHz after the first exploit stream. Upstream warns this overclock carries a stability risk. |
-| `USBLITER8_RUN446_DEMOTE_CHECK` | `0` | default is 1, which sends a demote request and readbacks after the exploit (a test from RUN446/447); not used for booting |
+| `USBLITER8_RUN446_DEMOTE_CHECK` | `0` | default is 1, which sends a demote request and readbacks after the exploit (an earlier test); not used for booting |
 | `REDISCOVER_ATTEMPTS` | `30` | default 10; more time for the iPad to re-enumerate after the exploit |
 | `T8027_RELAY_DFU_LAYOUT` | default `1` | memory layout of DFU entered via the USB-PD VDM (the author's AutoDFU rig). See the warning below. |
 | `USBLITER8_WRAPPER_VBUS` | always `1` (hard-coded) | rig glue on GPIO7/8/10; harmless on a plain board if nothing is connected to those pins |
@@ -152,9 +152,9 @@ working set, the boot sets carry a `devicetree.img4` built from the **24B156** D
 IMG4 `462351d3...`). Both booted. This documentation follows the current working set: **24B156**. The
 22G100 DeviceTree can be fetched additionally with `WITH_22G100_DT=1`.
 
-The iBSS is the 22G100 one in every working set. Do not let the image packing fall back to the 24B156
-iBSS (`pack.sh` extracts and patches the 24B156 iBSS only if no `iBSS.patched.raw` is present); put the
-22G100 `iBSS.patched.raw` from `$FW_DIR/out/` into the boot set.
+The iBSS is the 22G100 one in every working set. `scripts/build/pack.sh` takes
+`$FW_DIR/out/iBSS.patched.raw` and the 24B156 DeviceTree from `$FW_DIR` by itself, so nothing has to be
+copied by hand.
 
 ### Wi-Fi and Bluetooth firmware
 

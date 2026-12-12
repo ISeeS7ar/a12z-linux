@@ -6,7 +6,9 @@ State: 2026-12-12. Honest account of what in `docs/01-rig-hardware.md`, `docs/02
 
 **The author has so far always booted through the AutoDFU rig** (USB-PD circuitry, `a12z-autodfu`
 wrapper firmware, re-flashing per attempt). The primary documented flow - plain RP2350 board, DFU entered
-by hand, `scripts/boot/boot.sh` - is **derived, not yet run by the author in this exact form**.
+by hand, `scripts/boot/boot.sh` - has been run **from the pwned DFU onwards** (2026-12-12: the rig entered
+DFU, then `boot.sh` did everything else and Linux booted). Entering DFU by buttons and a board without
+the rig's circuitry remain untested.
 
 Legend:
 - **tested** - scripted and identical in logic to the author's working flow (paths parameterised only)
@@ -30,20 +32,20 @@ Legend:
 | DFU by button sequence | derived, not run | sequence is the generally known one for Face ID iPads, not from the author's logs |
 | Exploit on button-entered DFU | unknown | firmware built for the VDM-DFU memory layout (`T8027_RELAY_DFU_LAYOUT=1`); upstream says button DFU was not tested |
 | Exploit, PWND detection, status device `2e8a:4747` | tested | same firmware and same detection logic (`send-ibss.py` = runner's `wait_pwned`) |
-| iBSS upload by DFU (192-byte chunks, ZLP, requests 8 and 6) | cleaned, not run | `send-ibss.py` copies the runner's `dfu_boot`; standalone script not run |
-| Recovery wait, devicetree / trustcache / kernelcache via irecovery | cleaned, not run | same order, same 45 s recovery wait and mode checks as the runner; differences: shell instead of Python, no 600 s upload timeout, optional iBEC/ramdisk kept |
-| Hold step `hold-gfx-sio.sh` (ticket once, GPU, SIO, kernelcache re-upload) | cleaned, not run | logic identical; personalised IMG4s now written to `PERSONAL_DIR` instead of the images directory; ticket fetch moved into `make-ticket.sh fetch` |
-| `irecovery -c bootx`, ssh/initramfs polling | cleaned, not run | polling identical to the author's reboot script |
+| iBSS upload by DFU (192-byte chunks, ZLP, requests 8 and 6) | tested | `send-ibss.py`, run on 2026-12-12 on the author's rig after an AutoDFU: first try, booted to the desktop |
+| Recovery wait, devicetree / trustcache / kernelcache via irecovery | tested | `boot.sh`, run on 2026-12-12 on the author's rig after an AutoDFU: first try, booted to the desktop |
+| Hold step `hold-gfx-sio.sh` (ticket once, GPU, SIO, kernelcache re-upload) | tested, except the ticket fetch | run in the same boot with an existing ticket; the first-boot path through `make-ticket.sh fetch` was not run (it would send a new request to Apple) |
+| `irecovery -c bootx`, ssh/initramfs polling | tested | same boot; the initramfs branch of the polling was not exercised |
 | Retry after a failed exploit (manual flow) | derived, not run | force restart, DFU by hand, restart the board. The author's tested path is a fresh AutoDFU from the hung DFU without force restart (RUN480); leaving a hung DFU by force restart and re-plugging the board was not tested |
 | Re-plug requirements (iPad unplugged from the computer while in DFU, board restarted with the iPad attached) | derived, not run | the order "iPad in DFU, then start the passthrough" matches the tested flow; whether the iPad stays in DFU while unplugged is unknown |
 | AutoDFU runner loop `autodfu/runboot.sh` | cleaned, not run | identical logic to `runboot2.sh` (4 tries, 250 x 2 s polling, kill on `bootx_hold`, HOLDCMD, bootx); uses `PT_UF2` directly instead of copying a capture's `release/` dir |
 | Watchdog reboot `autodfu/a12z-reboot.sh` | cleaned, not run | identical logic to `tools/a12z-reboot.sh`; the `wdtcmd.txt` one-liner is byte-identical |
-| `fetch-firmware.sh` downloads | derived, not run | each `ipsw download` pattern/selector is a recorded one, but the original runs used separate directories and some used `--latest` (= 24B156 at the time); file hashes are the author's copies |
-| `fetch-firmware.sh` conversions | derived, not run | `im4p extract` and badapple patch recorded; `mtfw.py` invocation reconstructed from its usage (output hash matches the author's file); kernel `dec`/`extract` recorded |
+| `fetch-firmware.sh` downloads | tested | run from scratch on 2026-12-12; every file matched the recorded SHA-256 |
+| `fetch-firmware.sh` conversions | tested | same run; `iBSS.patched.raw`, DeviceTree, touch and USB3 outputs matched the author's files |
 | Wi-Fi / Bluetooth firmware | manual | copied from the iPad's own system volume; renaming script not in the sources |
-| TSS stub (`make-ticket.sh stub`) | cleaned, not run | the Python is the recorded one |
+| TSS stub (`make-ticket.sh stub`) | tested | run on 2026-12-12 (78 files) |
 | Ticket fetch (`idevicerestore -t`) | tested once (RUN495) | needs Apple to sign 24B156; idevicerestore build dependencies not recorded |
-| Boot set assembly (copying iBSS/DT/trustcache into a set) | manual | not scripted by the author; this documentation tells the user to place the 22G100 `iBSS.patched.raw` |
+| Boot set assembly (copying iBSS/DT/trustcache into a set) | tested | `scripts/build/pack.sh` takes the fetched iBSS and DeviceTree by itself; that set was booted |
 
 ## Sources that disagree, and what was chosen
 
@@ -52,7 +54,7 @@ Legend:
 - **USB3 PHY kext origin**: `firmware/usb3-sram.py` and the install dossier say iPadOS 18.6.2 (22G100); the
   recorded commands extracted the kext (SHA-256 `cf796e75...`, the hash `usb3-sram.py` checks) from the
   24B156 kernelcache (`kernelcache.release.ipad8b`, Darwin 27.2.0). Chosen: 24B156, because the recorded
-  extraction and the hash point there. The text in `usb3-sram.py` should be corrected.
+  extraction and the hash point there. The text in `usb3-sram.py` was corrected.
 - **PD_TX transistor**: BC546 + 10k (README, source comment) vs 2N7000 without base resistor (HANDOFF).
   Both documented; HANDOFF is the later state.
 - **ARM toolchain**: 15.2.Rel1 (author's builds) vs 15.3.rel1 (wrapper README's cask example). Documented

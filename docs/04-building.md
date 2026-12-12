@@ -51,8 +51,8 @@ Host:
   `a12z-dmlinear` is compiled there. On an x86_64 host the scripts pass `--platform linux/arm64`,
   which needs QEMU/binfmt emulation; that combination has not been tested and will be slow.
 - `docker`, `git`, `bash`, `make`, `python3`.
-- `ipsw` (github.com/blacktop/ipsw) for the IMG4 steps in `pack.sh`. The author's machine had
-  `ipsw` 3.1.696; other versions have not been checked.
+- `ipsw` (github.com/blacktop/ipsw) for the IMG4 steps in `pack.sh`. The from-scratch run used
+  `ipsw` 3.1.758; other versions have not been checked.
 - Network access to github.com and gitlab.freedesktop.org (clones), deb.debian.org and
   sh.rustup.rs (image builds).
 
@@ -62,8 +62,8 @@ specified in `docs/fw-dir-layout.md`):
 | Variable | What | Needed by | Where it comes from |
 |---|---|---|---|
 | `FW_DIR` (default `./fw`) | `apple/j417-mtfw.bin` (touch), `apple/t8027-usb3-sram.bin` (USB3 PHY table), `brcm/` (Wi-Fi/Bluetooth), `a12z-root.extents` (root map) | initramfs | `scripts/fetch-firmware.sh` and the install chapter. Each file is optional; what is missing is left out with a note |
-| `IBSS_IM4P` | `Firmware/dfu/iBSS.j417.RELEASE.im4p` of iPadOS **18.6.2 (22G100)** for iPad8,9 | `pack.sh`, once | Apple's CDN, see the firmware chapter. m1n1 does not start under the newer iBoot, so do not use the iBSS of a current release |
-| `DT_IM4P` | `Firmware/all_flash/DeviceTree.j417ap.im4p` of iPadOS 27.2.1 (24B156) or 18.6.2 (22G100) | `pack.sh`, once | same. Both have booted (see `STATUS-build.md`) |
+| `IBSS_IM4P` | `Firmware/dfu/iBSS.j417.RELEASE.im4p` of iPadOS **18.6.2 (22G100)** for iPad8,9 | `pack.sh`, once | not needed after `scripts/fetch-firmware.sh`: `pack.sh` takes `$FW_DIR/out/iBSS.patched.raw`. m1n1 does not start under the newer iBoot, so do not use the iBSS of a current release |
+| `DT_IM4P` | `Firmware/all_flash/DeviceTree.j417ap.im4p` of iPadOS 27.2.1 (24B156) or 18.6.2 (22G100) | `pack.sh`, once | defaults to the 24B156 file that `scripts/fetch-firmware.sh` downloaded into `$FW_DIR`. Both have booted (see `STATUS-build.md`) |
 
 `a12z-root.extents` describes where your root image lies on your iPad's NVMe. It is produced
 during installation and is specific to one device and one copy of the image; the header comment
@@ -222,16 +222,18 @@ belongs to the root file system chapter).
 
 ## 4.9 Boot set: `pack.sh`
 
-    IBSS_IM4P=/path/to/22G100/iBSS.j417.RELEASE.im4p \
-    DT_IM4P=/path/to/DeviceTree.j417ap.im4p \
-    BOOTSET=a12z scripts/build/pack.sh
+    FW_DIR=./fw BOOTSET=a12z scripts/build/pack.sh
+
+After `scripts/fetch-firmware.sh` nothing else is needed: the patched iBSS and the DeviceTree are
+taken from `$FW_DIR`. `IBSS_IM4P` and `DT_IM4P` override that.
 
 Steps:
 
 1. Container: `cpp -nostdinc -Ibuild/badapple/include -Idts -undef -D__DTS__ -x assembler-with-cpp
    dts/t8027-j417.dts`, then `dtc` -> `out/boot/work/t8027-j417.dtb`; then `build-initramfs.sh`.
 2. Host, once (cached in `out/boot/common/`):
-   - `ipsw img4 im4p extract` of the iBSS, then
+   - `iBSS.patched.raw` copied from `$FW_DIR/out/`, or, if that does not exist,
+     `ipsw img4 im4p extract` of `IBSS_IM4P`, then
      `python3 build/badapple/tools/iboot-image4-patch.py iBSS.raw iBSS.patched.raw`;
    - `ipsw img4 im4p extract` of the DeviceTree, then
      `ipsw img4 create --input DeviceTree.j417ap.bin --type rdtr --im4m 0x8015.im4m`;
@@ -248,7 +250,7 @@ Steps:
    `out/boot/<BOOTSET>/` and writes `BOOTARGS.txt`, `SHA256SUMS` and `BUILDINFO.txt` there.
 
 Packing takes seconds. To regenerate the one-time images (for example to switch the DeviceTree),
-delete `out/boot/common/` and pass `IBSS_IM4P`/`DT_IM4P` again.
+delete `out/boot/common/` and run `pack.sh` again (with `DT_IM4P` for another DeviceTree).
 
 ### Boot arguments
 
@@ -315,7 +317,7 @@ scratch).
 | A patch in `avd-fw/patches` | `deps.sh`, `build-avd-fw.sh`, `build-kernel.sh`, `pack.sh` |
 | A patch in `m1n1/patches` | `deps.sh` (re-patches `build/m1n1`), `build-m1n1.sh`, `pack.sh` |
 | A patch in `mesa/patches` | `make -C scripts/build mesa-clean mesa` |
-| iBSS or DeviceTree | delete `out/boot/common/`, then `pack.sh` with `IBSS_IM4P`/`DT_IM4P` |
+| iBSS or DeviceTree | delete `out/boot/common/`, then `pack.sh` (with `IBSS_IM4P`/`DT_IM4P` if they are not the fetched ones) |
 
 Experimenting directly in the kernel tree: as long as `linux/patches` is unchanged,
 `build-kernel.sh` does not touch the tree, so you can edit files in the volume, for example with
@@ -347,11 +349,12 @@ What to compare with another build:
   if any patch fails, so identical hashes mean identical sources.
 - `out/kernel/kernel.config` should be identical for the same image versions.
 - The DTB and `iBSS.patched.raw`, `devicetree.img4`, `trustcache.img4` should be identical for
-  the same inputs and the same `ipsw` version (expected, not verified).
+  the same inputs and the same `ipsw` version (they were, in the from-scratch run).
 - `Image.gz`, the m1n1 Mach-O, the initramfs and therefore `kernelcache.img4` are **not** expected
   to be byte-identical between machines or even between two runs: the kernel embeds build time
   and host, the cpio archive carries file times, and the compiler and Rust toolchain in the
-  images are not pinned. Compare inputs and behaviour, not these hashes.
+  images are not pinned. Compare inputs and behaviour, not these hashes. The video decoder firmware
+  and the Mesa libraries did come out byte-identical in the from-scratch run.
 - `kernelcache.img4` size must not be a multiple of 64 (`pack.sh` guarantees it).
 - `out/initramfs/CONTENTS.txt` shows which firmware files actually went in; a missing touch or
   Wi-Fi file is the usual reason for "touch/Wi-Fi does not work".

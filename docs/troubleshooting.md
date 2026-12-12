@@ -29,7 +29,7 @@ These come from failures on the author's device. Follow them.
 | `2e8a:4747` appears, LED red, `boot.sh` exit 4 `EXPLOIT-FAILED` | The exploit failed ("cannot re-discover the device after the exploit!" in the ring log). On the author's rig this happens in about 40 % of attempts; the cause was not investigated. Manual flow: force restart, DFU again, restart the board ([07-booting.md](07-booting.md#74-when-the-exploit-fails)). If it fails every time after button DFU, see the DFU layout note in [03-firmware.md](03-firmware.md#build-options). |
 | The board proxies the iPad but never exploits (no PWND, the computer sees a normal iPad or recovery device) | The firmware saw a non-DFU Apple device first and went straight to passthrough. Put the iPad into DFU and restart the board afterwards. |
 | `05ac:1227` without `PWND` | Not exploited; the firmware is not the passthrough build, or it saw the iPad before it was in DFU. |
-| PWND ok, but transfers to the iPad fail / no EP0 answer | Ground or connector problem (RUN484 lost four attempts to a loose GND wire). |
+| PWND ok, but transfers to the iPad fail / no EP0 answer | Ground or connector problem (the author once lost four attempts to a loose GND wire). |
 | `IBSS-NO-RECOVERY` | The iBSS did not come up within 45 s. Check that the boot set's iBSS is the patched **22G100** one (SHA-256 `c5929850...`). The 24B156 iBSS starts iBoot but never m1n1. |
 | `FELL-OFF-AFTER-devicetree` / `-firmware` | iBoot left recovery after a command; the iPad usually reboots to iPadOS. Wait up to 90 s, then start again from DFU. |
 | Upload of the kernelcache fails with "Kernelcache image not valid" | iBoot rejects a kernelcache whose size is a multiple of 64; repack with one more blank in the bootargs. |
