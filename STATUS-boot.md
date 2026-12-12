@@ -79,3 +79,10 @@ Legend:
    breakout product, cable, D+/D- connection to the USB-A port, and BC546 vs 2N7000 for PD_TX.
 9. Can the AutoDFU wrapper be rebuilt from the current source and still boot (the historical image
    `c404ec91...` is not reproducible)?
+
+## Author's note on the manual DFU flow (2026-12-12)
+
+The author regards DFU entered by the button sequence as equivalent to DFU entered through his
+automated rig and decided not to test the plain-board flow separately. It therefore stays "derived, not
+run by the author in this exact form" in the table above. If the exploit does not reach PWND on a plain
+board, try a firmware built with `T8027_RELAY_DFU_LAYOUT=0` (see docs/03-firmware.md) and report it.

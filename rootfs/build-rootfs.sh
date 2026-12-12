@@ -14,9 +14,9 @@
 # Variables (defaults are the author's values, except the user name):
 #   A12Z_USER       desktop user, no password, passwordless sudo   (user)
 #   A12Z_HOSTNAME   host name                                      (a12z)
-#   A12Z_TZ         time zone                                      (Europe/Vienna)
-#   A12Z_LOCALES    locales to generate, first one is LANG         (en_US.UTF-8 de_AT.UTF-8)
-#   A12Z_XKBLAYOUT  console/X keyboard layout                      (at)
+#   A12Z_TZ         time zone                                      (Etc/UTC; the author uses Europe/Vienna)
+#   A12Z_LOCALES    locales to generate, first one is LANG         (en_US.UTF-8; the author adds de_AT.UTF-8)
+#   A12Z_XKBLAYOUT  console/X keyboard layout                      (us; the author uses at)
 #   SIZE            ext4 size while building                       (9G)
 #   SHRINK_TO       size the image is shrunk to before writing     (4G; empty = no shrink)
 #   CONFIGURE       1 = run configure.sh in the new root           (1)
@@ -35,9 +35,9 @@ cd "$(dirname "$0")"
 
 A12Z_USER=${A12Z_USER:-user}
 A12Z_HOSTNAME=${A12Z_HOSTNAME:-a12z}
-A12Z_TZ=${A12Z_TZ:-Europe/Vienna}
-A12Z_LOCALES=${A12Z_LOCALES:-en_US.UTF-8 de_AT.UTF-8}
-A12Z_XKBLAYOUT=${A12Z_XKBLAYOUT:-at}
+A12Z_TZ=${A12Z_TZ:-Etc/UTC}
+A12Z_LOCALES=${A12Z_LOCALES:-en_US.UTF-8}
+A12Z_XKBLAYOUT=${A12Z_XKBLAYOUT:-us}
 SIZE=${SIZE:-9G}
 SHRINK_TO=${SHRINK_TO-4G}
 CONFIGURE=${CONFIGURE:-1}

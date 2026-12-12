@@ -50,6 +50,7 @@ findutils
 firefox-esr
 fonts-dejavu-core
 gcc
+libc6-dev
 gcc-14-base
 gdm3
 glmark2-es2-wayland

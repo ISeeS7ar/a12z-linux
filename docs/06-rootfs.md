@@ -44,9 +44,9 @@ package with its version), `SHA256SUMS`.
 |---|---|---|
 | `A12Z_USER` | `user` | desktop user |
 | `A12Z_HOSTNAME` | `a12z` | |
-| `A12Z_TZ` | `Europe/Vienna` | author's value |
-| `A12Z_LOCALES` | `en_US.UTF-8 de_AT.UTF-8` | first one becomes `LANG` |
-| `A12Z_XKBLAYOUT` | `at` | author's value (console layout; the author's GNOME input source was also `at`) |
+| `A12Z_TZ` | `Etc/UTC` | the author uses `Europe/Vienna` |
+| `A12Z_LOCALES` | `en_US.UTF-8` | first one becomes `LANG` |
+| `A12Z_XKBLAYOUT` | `us` | the author uses `at` (console layout; the author's GNOME input source was also `at`) |
 | `SIZE` | `9G` | ext4 size while building |
 | `SHRINK_TO` | `4G` | shrunk size that is copied to the iPad; empty disables. The author's root used about 2.4 GB in RUN484; with the full package list it is larger, raise this if `resize2fs` refuses |
 | `CONFIGURE` | `1` | `0` skips `configure.sh` (gives the plain RUN484-style root) |

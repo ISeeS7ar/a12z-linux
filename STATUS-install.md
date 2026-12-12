@@ -94,6 +94,19 @@ Legend:
 8. Is the URL pattern used for the extension download
    (`extensions.gnome.org/extension-data/<uuid without @>.v34.shell-extension.zip`) acceptable, or
    should the zip be fetched another way?
-9. `de_AT` locale, Vienna time zone and the `at` keyboard are kept as defaults because they are
-   the device's values. Should the public defaults be neutral (`en_US`, UTC, `us`)?
+9. Answered: the public defaults are neutral (`en_US.UTF-8`, UTC, `us`); the author's device uses
+   `de_AT`, Vienna and `at`.
 10. Did the iPad keep working after an iPadOS update with the `Linux` volume present?
+
+## Root file system build run (2026-12-12)
+
+`rootfs/build-rootfs.sh` with its defaults was run once from scratch on the author's build machine
+(without the optional inputs: no Mesa tarball, no touch or Wi-Fi firmware). It completed, including
+`configure.sh` (speaker protection plugin and VA-API driver built in the new root), and produced a 4 GiB
+ext4 image. Its package set equals the device's except for packages the device has and the build
+deliberately leaves out or that came in with them: google-chrome-stable, spotifast, build-essential,
+g++, make, dpkg-dev, fakeroot, patch, gnupg, wget, xz-utils, bzip2, fonts-liberation, evemu-tools,
+manpages, python3-olefile and their libraries. One defect was found and fixed: `libc6-dev` was missing
+from `packages.txt`.
+
+The image from this run has not been written to a device or booted.
