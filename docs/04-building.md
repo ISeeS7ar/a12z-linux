@@ -129,7 +129,7 @@ it. Re-running is safe. The patched state of `build/m1n1` is recorded in `build/
 (a hash over the patch stack); if `m1n1/patches` changes, `deps.sh` resets the tree to the base
 commit and applies the whole stack again. `build/avd-fw` is handled the same way.
 
-Alternative to the patch stacks: the forks `github.com/Pauli1Go/linux` and
+Alternative to the patch stacks: the forks `github.com/Pauli1Go/HoolockLinux` and
 `github.com/Pauli1Go/m1n1` carry the same state as branch `a12z`. The scripts do not use them;
 they are convenient for browsing history or for building outside these scripts. If you use them,
 `scripts/build/apply-patches.sh <linux|m1n1|mesa> <checkout>` is the way to check that a checkout

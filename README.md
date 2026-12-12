@@ -61,7 +61,7 @@ Read this before you start.
 |---|---|
 | this one | patch stacks, device tree, build, firmware, install and boot scripts, documentation |
 | `Pauli1Go/usbliter8-t8027` | exploit firmware for the RP2350 (fork of burnegg's T8027 port of usbliter8) |
-| `Pauli1Go/linux`, branch `a12z` | the kernel patch stack as commits, for reading (fork of HoolockLinux/linux) |
+| `Pauli1Go/HoolockLinux`, branch `a12z` | the kernel patch stack as commits, for reading (fork of HoolockLinux/linux) |
 | `Pauli1Go/m1n1`, branch `a12z` | the m1n1 patch stack as commits (fork of HoolockLinux/m1n1) |
 | `Pauli1Go/a12z-autodfu` | optional: firmware for an automated rig that enters DFU over USB-PD |
 
