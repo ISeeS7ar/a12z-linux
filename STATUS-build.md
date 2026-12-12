@@ -82,4 +82,9 @@ files), `pack.sh` with `SPEAKERS=1`.
 - Two defects were found and fixed by this run: `fs/apfs/version.h` was not generated, and a clean m1n1
   build needs `ARCH=aarch64-none-elf`.
 
-Not run: `build-mesa.sh` and the Mesa container, an x86 host, a Linux host.
+- Mesa: `docker build` of `docker/mesa` and `build-mesa.sh` in a new source volume. The resulting
+  `libgallium-27.0.0-devel.so` and `libvulkan_asahi.so` are byte-identical to the libraries installed on
+  the author's device, which settles the question whether the device's incrementally updated Mesa
+  equals a clean build of commit 24a0a3bd plus `mesa/patches`.
+
+Not run: an x86 host, a Linux host.
