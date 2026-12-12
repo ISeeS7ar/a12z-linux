@@ -1,0 +1,184 @@
+# 7. Booting Linux (manual DFU, plain RP2350 board)
+
+> **Status: derived, not yet run by the author in this exact form.** Every boot the author made went
+> through the automated AutoDFU rig ([appendix-autodfu-rig.md](appendix-autodfu-rig.md)). The flow below
+> uses the same passthrough firmware and the same host-side steps after the exploit, but DFU entered by
+> buttons, a plain board, and `scripts/boot/boot.sh` have not been tested by the author. What is shared
+> with the tested flow and what is not is listed in [../STATUS-boot.md](../STATUS-boot.md).
+
+## 7.1 What you need
+
+- The rig from [01-rig-hardware.md](01-rig-hardware.md), flashed with the `usbliter8-t8027` passthrough
+  firmware ([03-firmware.md](03-firmware.md#31-rp2350-exploit--passthrough-firmware-usbliter8-t8027)).
+- Host tools and `scripts/boot/config.env` ([02-host-setup.md](02-host-setup.md)).
+- Apple firmware in `$FW_DIR` (`scripts/fetch-firmware.sh`) and the TSS stub (`scripts/make-ticket.sh stub`).
+- A **boot set**: a directory `$IMAGES_DIR/<name>/` with
+
+  | File | Content |
+  |---|---|
+  | `iBSS.patched.raw` | 22G100 iBSS, patched (`$FW_DIR/out/iBSS.patched.raw`, SHA-256 `c5929850...`) |
+  | `devicetree.img4` | 24B156 DeviceTree as `rdtr` IMG4 (signed with the borrowed `0x8015.im4m` from HoolockLinux/docs; works only because the iBSS check is patched) |
+  | `trustcache.img4` | empty trustcache as `rtsc` IMG4, sent with `firmware` |
+  | `kernelcache.img4` | `rkrn` IMG4: m1n1 + bootargs + device tree blob + `Image.gz` + initramfs |
+  | `BOOTARGS.txt` | optional, printed for reference |
+
+  These are produced by the image build (`pack.sh` and the kernel/m1n1 docs of this repository). The
+  author's current working set used these bootargs:
+  `earlycon console=tty0 ignore_loglevel panic=0 clk_ignore_unused agx.autostart=1 agx.stop_before_init=0 agx.init_every=0 agx.rn_blocks=256 agx.pipeline=2 agx.ktrace=0 agx.cached=63 agx.rn_blocks=512`.
+  iBoot rejects a kernelcache whose size is a multiple of 64 bytes ("Kernelcache image not valid"); the
+  author's rebuild script then appends a blank to the bootargs and repacks.
+
+### On the iPad
+
+- Model: iPad Pro 11" 2nd generation, `iPad8,9`, board J417, CPID `0x8027`. Other A12X/A12Z models are not
+  tested.
+- iPadOS: the author's iPad runs **iPadOS 27.2.1 (24B156)** (earlier a 27.0 beta). The installed version
+  does not matter for the tethered iBSS; it matters for the ticket only in that Apple must still
+  sign 24B156.
+- Unlock it once after a restart (AFU) if you want iPadOS to appear on USB as `05ac:12ab`; the exploit
+  itself works before the first unlock too (BFU exploits succeeded/457).
+- Charge it first: the battery drains on the rig.
+- The Debian root needs a one-time APFS volume with the root image (see the storage docs); initramfs-only
+  boot sets do not.
+
+## 7.2 Step by step
+
+### 1. Put the iPad into DFU
+
+The author never entered DFU by buttons. The following is the generally known sequence for iPads with
+Face ID (no Home button), **not taken from the author's logs**:
+
+1. Connect the iPad directly to the computer with a USB-C cable.
+2. Press and release **volume up**, then press and release **volume down**.
+3. Press and hold the **top button** until the screen goes black.
+4. Keep holding the top button and additionally hold **volume down** for 5 seconds.
+5. Release the top button and keep holding volume down for about 10 more seconds.
+6. The screen stays black. The computer now sees `05ac:1227`. Check with
+
+   ```sh
+   irecovery -q        # expect "MODE: DFU"
+   ```
+
+   If the Apple logo appears you held too long; start again. Send nothing else to the device.
+
+### 2. Move it to the board and start the board
+
+Do this in this order so that the firmware's first look at the USB-A port finds a DFU device:
+
+1. Board unplugged from the computer (not powered).
+2. Unplug the iPad from the computer and plug it into the board's USB-A port.
+3. Plug the board into the computer.
+
+The board boots (LED blinking orange, about 2 s), finds the DFU device, runs the exploit (LED blue, about
+1 s), and on success turns green and starts the passthrough. Within a few seconds the computer sees
+`05ac:1227` with `PWND:[usbliter8]` in the serial:
+
+```sh
+irecovery -q        # MODE: DFU, PWND: [usbliter8] (field names as printed by irecovery)
+```
+
+If instead `2e8a:4747` appears (and the LED is red), the exploit failed: go to section 7.4.
+
+The order "iPad in DFU first, then start the board" is the situation of the author's tested flow (there
+the passthrough firmware is flashed while the iPad already waits in DFU). Upstream's order (board already
+running, then plug the iPad in) should also work, because the firmware waits for a device. Not documented
+for this iPad: whether it stays in DFU during the seconds it is unplugged; if the screen lights up, start
+over at step 1.
+
+### 3. Boot
+
+```sh
+scripts/boot/boot.sh <bootset-name>
+```
+
+Expected output (abridged; times from the author's logs for the same steps):
+
+```
+[..] waiting for the board: iPad in DFU on the USB-A port, board on this computer
+[..] pwned DFU: CPID:8027 ... PWND
+[..] iBSS uploaded: 2462312 bytes, chunk 192, ~51 s        (full speed proxy)
+[..] request 8: ack
+[..] request 6: USBError(...) (expected for 6)
+     ... irecovery -q output, MODE: Recovery (about 4 s later)
+[..] send devicetree.img4 rc=0
+[..] cmd devicetree rc=0
+[..] mode after devicetree: Recovery
+[..] send trustcache.img4 rc=0
+[..] cmd firmware rc=0
+[..] mode after firmware: Recovery
+[..] send kernelcache.img4 rc=0                          (14.5 MB, ~57 s)
+[..] bootx_hold
+HOLDCMD start
+idevicerestore rc=0                                       (first boot only: ticket)
+gfx send rc=0
+gfx firmware rc=0
+send rc=0
+firmware rc=0
+kernelcache re-upload rc=0                               (~1 min for the hold step)
+HOLDCMD rc=0
+BOOTX rc=0
+[..] ssh up
+ <uptime output>
+A12Z_UP ssh
+```
+
+What happens:
+
+1. `send-ibss.py` waits up to 120 s for the pwned DFU device (after the first sighting it waits 4 s and
+   looks again, because the passthrough re-enumerates), uploads the iBSS by DFU_DNLOAD in 192-byte
+   control transfers, sends a zero-length DNLOAD, then requests 8 and 6. Request 6 normally ends in a pipe
+   error; that is expected.
+2. Up to 45 s for iBSS recovery (`05ac:1281`).
+3. `irecovery -f devicetree.img4` + `-c devicetree`, `-f trustcache.img4` + `-c firmware`, after each command a
+   check that iBoot is still in Recovery; then `-f kernelcache.img4`.
+4. Hold step `scripts/boot/hold-gfx-sio.sh`: on the first boot it fetches your APTicket from Apple
+   ([03-firmware.md](03-firmware.md#33-per-device-apticket)); then GPU firmware (20G81) and SIO firmware
+   (24B156) as personalised IMG4s, each with `-c firmware`, and finally the kernelcache **again** (each
+   firmware upload replaces iBoot's load buffer; without the re-upload `bootx` does nothing and the iPad
+   stays in recovery with the backlight on).
+5. `irecovery -c bootx`: m1n1 starts, then Linux, the initramfs maps the root image and switches to Debian.
+6. The script polls ssh every 2 s, up to 90 times. From the 30th poll on, every 10th poll asks the USB
+   console whether it is still the initramfs (`A12Z_UP initramfs`, exit 3: Linux runs but did not switch to
+   the root file system).
+
+Typical duration (derived from the author's step timings, without AutoDFU): about 2 minutes from PWND to
+`bootx`, plus about 1 minute for the hold step, plus the Linux boot until ssh answers; the author's total
+for a good automated run was about 5 minutes including about 30 s of AutoDFU.
+
+Success rate: on the author's rig about 60 % of exploit attempts succeed (failures show the status device).
+The rate for DFU entered by buttons is unknown.
+
+### 4. While Linux runs
+
+- The passthrough stays active and keeps forwarding the iPad's Linux USB gadget (console
+  `/dev/cu.usbmodema12z_dwc21` on macOS).
+- The iPad keeps draining its battery slowly on the rig.
+- The root image lives inside an APFS volume: never let Linux write to APFS and never move `a12z-root.img`
+  in iPadOS. Within the first 10 s the root switch can be aborted with `a12z_root=0` or
+  `touch /tmp/noroot` (see the storage docs).
+
+## 7.3 Booting again
+
+Every boot starts from DFU. Leave Linux (shut down, or a force restart of the iPad: volume up, volume down,
+hold the top button), let it boot iPadOS, then repeat 7.2 from step 1, including restarting the board
+(unplug it and plug it in again once the iPad is in DFU on its USB-A port). A board that is still in
+passthrough mode does not exploit again: when it sees an already pwned DFU or a non-DFU Apple device it only
+proxies.
+
+With `panic=0` a crashed Linux stays hung; only a force restart gets the iPad back.
+
+The fully automatic reboot from a running Linux (watchdog + AutoDFU) needs the optional rig, see
+[appendix-autodfu-rig.md](appendix-autodfu-rig.md#a3-automated-boot).
+
+## 7.4 When the exploit fails
+
+The computer sees `2e8a:4747` and `boot.sh` prints `EXPLOIT-FAILED` (exit 4) with the firmware's ring log.
+
+1. Do not send anything to the iPad (no `irecovery` commands, no DFU_CLR_STATUS/DFU_ABORT).
+2. Force restart the iPad (volume up, volume down, hold the top button until the Apple logo), or wait: the
+   author's rule is to allow up to 90 s for the iPad to boot iPadOS by itself.
+3. Put it into DFU by hand again, and restart the board with the iPad in DFU on its USB-A port (7.2 step 2).
+
+On the author's rig a failed attempt was simply followed by a new AutoDFU from the hung DFU, without a
+force restart; that path needs the PD hardware. Whether a hung DFU can be left by a force restart
+every time was not tested by the author. More in [troubleshooting.md](troubleshooting.md).

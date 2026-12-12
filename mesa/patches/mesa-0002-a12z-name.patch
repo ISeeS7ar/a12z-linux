@@ -1,0 +1,30 @@
+diff --git a/src/asahi/lib/agx_device.c b/src/asahi/lib/agx_device.c
+--- a/src/asahi/lib/agx_device.c
++++ b/src/asahi/lib/agx_device.c
+@@ -563,8 +563,24 @@
+       break;
+    }
+    if (dev->params.gpu_generation == 11) {
+-      snprintf(dev->name, sizeof(dev->name), "Apple A12 (G11%c %02X)",
+-               dev->params.gpu_variant, dev->params.gpu_revision);
++      /* The A12Z's G11G runs on the A12 driver, which reports a G11P: tell
++       * them apart by the machine's device tree.
++       */
++      char compat[256] = {0};
++      bool a12z = false;
++      FILE *dt = fopen("/proc/device-tree/compatible", "r");
++      if (dt) {
++         size_t len = fread(compat, 1, sizeof(compat) - 1, dt);
++         fclose(dt);
++         for (size_t i = 0; i < len; i += strlen(compat + i) + 1)
++            a12z |= !strcmp(compat + i, "apple,t8027");
++      }
++      if (a12z || dev->params.gpu_variant == 'G')
++         snprintf(dev->name, sizeof(dev->name), "Apple A12Z (G11G %02X)",
++                  dev->params.gpu_revision);
++      else
++         snprintf(dev->name, sizeof(dev->name), "Apple A12 (G11%c %02X)",
++                  dev->params.gpu_variant, dev->params.gpu_revision);
+    } else {
+       snprintf(dev->name, sizeof(dev->name), "Apple M%d%s (G%d%c %02X)",
+                dev->params.gpu_generation - 12, variant,

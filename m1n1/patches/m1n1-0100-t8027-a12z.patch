@@ -1,0 +1,737 @@
+diff --git a/src/chainload.c b/src/chainload.c
+index 1c82131..c2cc18f 100644
+--- a/src/chainload.c
++++ b/src/chainload.c
+@@ -84,7 +84,7 @@ int chainload_image(void *image, size_t size, char **vars, size_t var_cnt)
+     }
+     // A12 restore boots reserve 149MB here, more than the heap, and Linux
+     // does not use the SEP
+-    if (chip_id == T8020)
++    if (chip_id == T8020 || chip_id == T8027)
+         sepfw[1] = 0;
+ 
+     image_size += sepfw[1];
+diff --git a/src/chickens.c b/src/chickens.c
+index 4d3e81f..06a3f1f 100644
+--- a/src/chickens.c
++++ b/src/chickens.c
+@@ -170,6 +170,8 @@ const struct midr_part_info midr_parts[] = {
+      */
+     {MIDR_PART_T8020_VORTEX, "A12 Vortex", init_t8020_vortex, &features_a12},
+     {MIDR_PART_T8020_TEMPSET, "A12 Tempest", init_t8020_tempest, &features_a12},
++    {MIDR_PART_T8027_VORTEX, "A12X/Z Vortex", init_t8020_vortex, &features_a12},
++    {MIDR_PART_T8027_TEMPSET, "A12X/Z Tempest", init_t8020_tempest, &features_a12},
+     {MIDR_PART_T8103_FIRESTORM, "M1 Firestorm", init_t8103_firestorm, &features_m1},
+     {MIDR_PART_T6000_FIRESTORM, "M1 Pro Firestorm", init_t6000_firestorm, &features_m1},
+     {MIDR_PART_T6001_FIRESTORM, "M1 Max Firestorm", init_t6001_firestorm, &features_m1},
+@@ -215,16 +217,27 @@ const struct midr_part_info midr_part_info_unknown = {
+ 
+ const struct midr_part_features *cpu_features = &features_unknown;
+ 
++#ifdef A12Z_MILESTONE_S
++void a12z_ms(int n);
++#define MS(n) a12z_ms(n)
++#else
++#define MS(n) do { } while (0)
++#endif
++
+ void init_cpu(void)
+ {
+     const struct midr_part_info *midr_part_info = NULL;
++    MS(31);
+     msr(OSLAR_EL1, 0);
++    MS(32);
++    MS(41);
+ 
+     uint64_t midr = mrs(MIDR_EL1);
+     int part = FIELD_GET(MIDR_PART, midr);
+     int rev = (FIELD_GET(MIDR_REV_HIGH, midr) << 4) | FIELD_GET(MIDR_REV_LOW, midr);
+ 
+     printf("  CPU part: 0x%x rev: 0x%x\n", part, rev);
++    MS(42);
+ 
+     for (size_t i = 0; i < sizeof(midr_parts) / sizeof(midr_parts[0]); i++) {
+         if (midr_parts[i].part == part) {
+@@ -237,6 +250,7 @@ void init_cpu(void)
+         midr_part_info = &midr_part_info_unknown;
+ 
+     printf("  CPU: %s\n", midr_part_info->name);
++    MS(43);
+ 
+     cpu_features = midr_part_info->features;
+ 
+@@ -248,17 +262,24 @@ void init_cpu(void)
+             reg_set(SYS_IMP_APL_HID4, HID4_DISABLE_DC_MVA | HID4_DISABLE_DC_SW_L2_OPS);
+     }
+ 
++    MS(33);
++    MS(44);
+     if (cpu_features->nex_powergating) {
+         /* Enable NEX powergating, the reset cycles might be overridden by chickens */
+         if (!is_ecore()) {
+             reg_mask(SYS_IMP_APL_HID13, HID13_RESET_CYCLES_MASK, HID13_RESET_CYCLES(12));
++            MS(45);
+             reg_set(SYS_IMP_APL_HID14, HID14_ENABLE_NEX_POWER_GATING);
++            MS(46);
+         }
+     }
+ 
+     /* Apply chicken bits if neccessary */
++    MS(34);
+     if (midr_part_info->init)
+         midr_part_info->init(rev);
++    MS(35);
++    MS(47);
+ 
+     if (cpu_features->siq_cfg) {
+         // Enable IRQs (at least necessary on t600x)
+@@ -279,6 +300,7 @@ void init_cpu(void)
+         reg_clr(SYS_IMP_APL_ACC_CFG, ACC_CFG_DEEP_SLEEP);
+     }
+ 
++    MS(36);
+     if (cpu_features->apple_sysregs_unlocked) {
+         /* Unmask external IRQs, set WFI mode to up (2), enable WFI retention */
+         reg_mask(SYS_IMP_APL_CYC_OVRD,
+@@ -287,6 +309,7 @@ void init_cpu(void)
+                  CYC_OVRD_FIQ_MODE(0) | CYC_OVRD_IRQ_MODE(0) | CYC_OVRD_WFI_MODE(2));
+     }
+ 
++    MS(37);
+     // Enable branch prediction state retention across ACC sleep
+     if (cpu_features->acc_cfg) {
+         reg_mask(SYS_IMP_APL_ACC_CFG, ACC_CFG_BP_SLEEP_MASK, ACC_CFG_BP_SLEEP(3));
+diff --git a/src/cpufreq.c b/src/cpufreq.c
+index 31f542a..56c10f4 100644
+--- a/src/cpufreq.c
++++ b/src/cpufreq.c
+@@ -642,6 +642,13 @@ int cpufreq_init(void)
+ 
+     if (chip_id == T8020)
+         return cpufreq_init_t8020();
++    /*
++     * T8027 (A12X/Z): same cluster DVFS and PMGR voltage block as T8020
++     * (RUN478: rail control 0x023fff00, rails 0xa0020 P / 0xa0024 E at the
++     * pstate 2 codes), so hand the rails to software the same way.
++     */
++    if (chip_id == T8027)
++        return cpufreq_init_t8020();
+ 
+     const struct cluster_t *cluster = cpufreq_get_clusters();
+     const struct feat_t *features = cpufreq_get_features();
+diff --git a/src/kboot.c b/src/kboot.c
+index a87e0ee..103a5aa 100644
+--- a/src/kboot.c
++++ b/src/kboot.c
+@@ -1009,10 +1009,6 @@ static int dt_set_wifi(void)
+         return 0;
+     }
+ 
+-    uint8_t info[16];
+-    if (ADT_GETPROP_ARRAY(adt, anode, "wifi-antenna-sku-info", info) < 0)
+-        bail("ADT: Failed to get wifi-antenna-sku-info\n");
+-
+     const char *path = fdt_get_alias(dt, "wifi0");
+     if (path == NULL)
+         return 0;
+@@ -1021,9 +1017,18 @@ static int dt_set_wifi(void)
+     if (node < 0)
+         return 0;
+ 
+-    char antenna[8];
+-    memcpy(antenna, &info[8], sizeof(antenna));
+-    fdt_setprop_string(dt, node, "apple,antenna-sku", antenna);
++    /*
++     * The A12Z iPad's live ADT has no antenna SKU; the calibration is still
++     * there and the firmware needs it, so only the SKU is optional.
++     */
++    uint8_t info[16];
++    if (ADT_GETPROP_ARRAY(adt, anode, "wifi-antenna-sku-info", info) < 0) {
++        printf("ADT: no wifi-antenna-sku-info\n");
++    } else {
++        char antenna[8];
++        memcpy(antenna, &info[8], sizeof(antenna));
++        fdt_setprop_string(dt, node, "apple,antenna-sku", antenna);
++    }
+ 
+     u32 len;
+     const u8 *cal_blob = adt_getprop(adt, anode, "wifi-calibration-msf", &len);
+@@ -1034,6 +1039,7 @@ static int dt_set_wifi(void)
+     }
+ 
+     fdt_setprop(dt, node, "brcm,cal-blob", cal_blob, len);
++    printf("FDT: wifi cal-blob %u bytes\n", len);
+ 
+     return 0;
+ }
+@@ -1858,6 +1864,11 @@ static int dt_reserve_asc_firmware(const char *adt_path, const char *adt_path_al
+     u32 segments_len;
+ 
+     seg = adt_getprop(adt, node, "segment-ranges", &segments_len);
++    if (!seg) {
++        /* iBoot only adds segment-ranges when it loaded the firmware (A12Z: siof needs a ticket) */
++        printf("ADT: '%s' has no segment-ranges, firmware not loaded\n", adt_path);
++        return -1;
++    }
+     unsigned int num_maps = segments_len / sizeof(*seg);
+ 
+     for (unsigned i = 0; i < num_maps; i++) {
+@@ -2941,6 +2952,53 @@ static int dt_setup_mtd_phram(void)
+     return 0;
+ }
+ 
++/*
++ * T8027 bring-up: the IPSW ADT has the CPU frequency tables zeroed, iBoot
++ * fills them at boot. Copy the live pmgr voltage/frequency properties into
++ * /chosen/a12z-adt-pmgr so Linux userspace can read them.
++ */
++static int dt_export_adt_pmgr_t8027(void)
++{
++    if (chip_id != T8027)
++        return 0;
++
++    int anode = adt_path_offset(adt, "/arm-io/pmgr");
++    if (anode < 0)
++        bail("ADT: /arm-io/pmgr not found\n");
++    int chosen = fdt_path_offset(dt, "/chosen");
++    if (chosen < 0)
++        bail("FDT: /chosen not found\n");
++    int node = fdt_add_subnode(dt, chosen, "a12z-adt-pmgr");
++    if (node < 0)
++        bail("FDT: couldn't add /chosen/a12z-adt-pmgr\n");
++
++    int n = 0;
++    ADT_FOREACH_PROPERTY(adt, anode, prop)
++    {
++        if (strncmp(prop->name, "voltage-states", 14) && !strstr(prop->name, "freq") &&
++            !strstr(prop->name, "perf") && strcmp(prop->name, "clusters"))
++            continue;
++        if (prop->size > 4096)
++            continue;
++        if (fdt_setprop(dt, node, prop->name, prop->value, prop->size) < 0)
++            bail("FDT: couldn't copy pmgr.%s\n", prop->name);
++        n++;
++    }
++    printf("FDT: exported %d live pmgr properties to /chosen/a12z-adt-pmgr\n", n);
++    return 0;
++}
++
++/* T8027 (A12X/Z): ADT differs from supported A12 boards; optional DT steps
++ * must not abort the whole boot. Log and continue instead. */
++#define DT_STEP(x)                                                            \
++    do {                                                                       \
++        if (x) {                                                               \
++            if (chip_id != T8027)                                              \
++                return -1;                                                     \
++            printf("FDT: %s failed, continuing on T8027\n", #x);              \
++        }                                                                      \
++    } while (0)
++
+ int kboot_prepare_dt(void *fdt)
+ {
+     if (dt) {
+@@ -2992,56 +3050,32 @@ int kboot_prepare_dt(void *fdt)
+         return -1;
+     if (dt_set_cpus())
+         return -1;
+-    if (dt_set_mac_addresses())
+-        return -1;
+-    if (dt_set_wifi())
+-        return -1;
+-    if (dt_set_bluetooth())
+-        return -1;
+-    if (dt_set_uboot())
+-        return -1;
+-    if (kboot_setup_atc(dt))
+-        return -1;
+-    if (dt_set_ausb_tunables())
+-        return -1;
+-    if (dt_set_acio_tunables())
+-        return -1;
+-    if (dt_set_pcie_tunables())
+-        return -1;
+-    if (dt_set_display())
+-        return -1;
+-    if (dt_set_gpu(dt))
+-        return -1;
+-    if (dt_set_multitouch())
+-        return -1;
+-    if (dt_set_sep())
+-        return -1;
+-    if (dt_set_pmp())
+-        return -1;
+-    if (dt_set_smc())
+-        return -1;
+-    if (dt_set_nvram())
+-        return -1;
+-    if (dt_set_ipd())
+-        return -1;
+-    if (dt_disable_missing_devs("usb-drd", "usb@", 8, 0))
+-        return -1;
+-    if (dt_disable_missing_devs("acio", "cio@", 8, 2))
+-        return -1;
+-    if (dt_disable_missing_devs("i2c", "i2c@", 8, 0))
+-        return -1;
+-    if (dt_setup_sio())
+-        return -1;
+-    if (dt_setup_asc_rtk())
+-        return -1;
+-    if (dt_reserve_asc_firmware("/arm-io/isp", "/arm-io/isp0", "isp", false, isp_iova_base()))
+-        return -1;
+-    if (dt_set_isp_fwdata())
+-        return -1;
+-    if (dt_set_asp_fwdata())
+-        return -1;
+-    if (dt_set_pmgr())
+-        return -1;
++    DT_STEP(dt_set_mac_addresses());
++    DT_STEP(dt_set_wifi());
++    DT_STEP(dt_set_bluetooth());
++    DT_STEP(dt_set_uboot());
++    DT_STEP(kboot_setup_atc(dt));
++    DT_STEP(dt_set_ausb_tunables());
++    DT_STEP(dt_set_acio_tunables());
++    DT_STEP(dt_set_pcie_tunables());
++    DT_STEP(dt_set_display());
++    DT_STEP(dt_set_gpu(dt));
++    DT_STEP(dt_set_multitouch());
++    DT_STEP(dt_set_sep());
++    DT_STEP(dt_set_pmp());
++    DT_STEP(dt_set_smc());
++    DT_STEP(dt_set_nvram());
++    DT_STEP(dt_set_ipd());
++    DT_STEP(dt_disable_missing_devs("usb-drd", "usb@", 8, 0));
++    DT_STEP(dt_disable_missing_devs("acio", "cio@", 8, 2));
++    DT_STEP(dt_disable_missing_devs("i2c", "i2c@", 8, 0));
++    DT_STEP(dt_setup_sio());
++    DT_STEP(dt_setup_asc_rtk());
++    DT_STEP(dt_reserve_asc_firmware("/arm-io/isp", "/arm-io/isp0", "isp", false, isp_iova_base()));
++    DT_STEP(dt_set_isp_fwdata());
++    DT_STEP(dt_set_asp_fwdata());
++    DT_STEP(dt_set_pmgr());
++    DT_STEP(dt_export_adt_pmgr_t8027());
+ #ifndef RELEASE
+     if (dt_transfer_virtios())
+         return 1;
+diff --git a/src/main.c b/src/main.c
+index b13c427..5e3ebe0 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -6,6 +6,7 @@
+ #include "../config.h"
+ 
+ #include "adt.h"
++#include "soc.h"
+ #include "aic.h"
+ #include "cpufreq.h"
+ #include "display.h"
+@@ -139,6 +140,14 @@ void run_actions(void)
+     uartproxy_run(NULL);
+ }
+ 
++#ifdef A12Z_MILESTONE_S
++void a12z_ms(int n);
++void a12z_hard_reset(void);
++#define MS(n) a12z_ms(n)
++#else
++#define MS(n) do { } while (0)
++#endif
++
+ void m1n1_main(void)
+ {
+     printf("\n\nm1n1 %s\n", m1n1_version);
+@@ -148,17 +157,42 @@ void m1n1_main(void)
+     printf("Running in EL%lu\n\n", mrs(CurrentEL) >> 2);
+ 
+     firmware_init();
++    MS(6);
+ 
+     heapblock_init();
++    MS(7);
+ 
+ #ifndef BRINGUP
+     if (supports_gxf())
+         gxf_init();
+     mcc_init();
++    MS(8);
+     mmu_init();
++    MS(9);
+     aic_init();
+ #endif
+     wdt_disable();
++    MS(10);
++#ifdef A12Z_MILESTONE_S
++    a12z_hard_reset();
++#endif
++#ifdef A12Z_WDT_FALLBACK_S
++    if (chip_id == T8027)
++        wdt_arm(A12Z_WDT_FALLBACK_S);
++#endif
++#ifdef A12Z_PROBE_DELAY_S
++    /*
++     * Stage probe: wait on the CPU timer, then reset at once. The time from
++     * bootx to the Apple logo tells whether m1n1 got this far.
++     */
++    if (chip_id == T8027) {
++        for (int i = 0; i < A12Z_PROBE_DELAY_S; i++)
++            udelay(1000000);
++        wdt_reboot();
++        while (1)
++            ;
++    }
++#endif
+ #ifndef BRINGUP
+     pmgr_init();
+ #ifdef USE_DEBUG_USB
+diff --git a/src/nvme.c b/src/nvme.c
+index c6701b9..240b1ca 100644
+--- a/src/nvme.c
++++ b/src/nvme.c
+@@ -419,7 +419,7 @@ bool nvme_init(void)
+     if (adt_is_compatible(adt, node, "iop-ans2,t8015"))
+         // A11 has NVMe with normal submission queues and 16 tags.
+         nvme_type = NVME_T8015;
+-    else if (chip_id == T8020)
++    else if (chip_id == T8020 || chip_id == T8027)
+         // A12 adds the NVMMU, still with normal submission queues.
+         nvme_type = NVME_T8020;
+     else if (adt_get_property(adt, node, "nvme-secure-bar"))
+diff --git a/src/pcie.c b/src/pcie.c
+index 4378eb9..b057396 100644
+--- a/src/pcie.c
++++ b/src/pcie.c
+@@ -276,7 +276,8 @@ static int pcie_init_controller(int controller, const char *path)
+         return -1;
+     }
+ 
+-    if (adt_is_compatible(adt, adt_offset, "apcie,t8020")) {
++    if (adt_is_compatible(adt, adt_offset, "apcie,t8020") ||
++        adt_is_compatible(adt, adt_offset, "apcie,t8027")) {
+         /*
+          * Same register layout as T8103. The fuse bits are not known, so
+          * the PHY runs on its tunables alone.
+diff --git a/src/sio.c b/src/sio.c
+index e4ee7e8..6a72d30 100644
+--- a/src/sio.c
++++ b/src/sio.c
+@@ -10,6 +10,9 @@
+ // Reuse pages for different data sections, if space allows it
+ #define MERGE_SIO_FWDATA
+ 
++// A12Z loads the SIO firmware of the installed iPadOS (27.x), see copy_rules
++#define SIO_DMASHIM_SQSP
++
+ #define SIO_KEY(s)  _SIO_KEY(#s)
+ #define _SIO_KEY(s) (((s)[0] << 24) | ((s)[1] << 16) | ((s)[2] << 8) | (s)[3])
+ 
+@@ -86,15 +89,20 @@ struct copy_rule {
+     bool keyed;
+     int blobsize;
+     u32 nkeys;
+-    const char *keys[9];
++    const char *keys[12];
++    bool optional;
++    // size of one entry as the firmware wants it, if larger than the ADT's; the rest is 0xff
++    int outsize;
+ };
+ 
+ #define SPACER "\xff\xff\xff\xff"
+ 
+ struct copy_rule copy_rules[] = {
+     {
++        // not in the J417 (A12Z) ADT
+         .prop = "asio-ascwrap-tunables",
+         .fw_param = PARAM_TUNABLES,
++        .optional = true,
+     },
+     {
+         .blobsize = 0x1b80,
+@@ -114,14 +122,28 @@ struct copy_rule copy_rules[] = {
+         .fw_param = PARAM_MAP_RANGE,
+         .blobsize = 16,
+         .keyed = true,
+-        .keys = {SPACER, SPACER, SPACER, "MISC", NULL},
++        // order from AppleSmartIO2 (iPadOS 27.2.1): MINI, AOPA, AOPG, MISC
++        .keys = {"MINI", "AOPA", "AOPG", "MISC", NULL},
+     },
+     {
+         .prop = "dmashim",
+         .fw_param = PARAM_DMASHIM_DATA,
+         .blobsize = 32,
++#ifdef SIO_DMASHIM_SQSP
++        // this firmware's entries are 36 bytes: the ADT's 32 and a fourth,
++        // optional interrupt, 0xffffffff for none (SIO firmware 27.2.1,
++        // loop at 0x64d0; with 32 the SAUD FIFO capacity reads as 0 and the
++        // first stream dies with "Fifo allocation overflow 768:0")
++        .outsize = 36,
++#endif
+         .keyed = true,
++        // AppleSmartIO2 (iPadOS 27.2.1) has SQSP before ADMA; the firmware
++        // loaded on A12Z is that version's
++#ifdef SIO_DMASHIM_SQSP
++        .keys = {"SSPI", "SUAR", "SAUD", "SQSP", "ADMA", "AAUD", NULL},
++#else
+         .keys = {"SSPI", "SUAR", "SAUD", "ADMA", "AAUD", NULL},
++#endif
+     },
+     {
+         // it seems 'device_type' must go after 'dmashim'
+@@ -129,7 +151,7 @@ struct copy_rule copy_rules[] = {
+         .fw_param = PARAM_DEVICE_TYPE,
+         .blobsize = 8,
+         .keyed = true,
+-        .keys = {"dSPI", "dUAR", "dMCA", "dDPA", "dPDM", "dALE", "dAMC", "dAPD", NULL},
++        .keys = {"dSPI", "dUAR", "dMCA", "dDPA", "dPDM", "dALE", "dAMC", "dAPD", "dQSP", NULL},
+     },
+ };
+ 
+@@ -172,6 +194,10 @@ struct sio_data *sio_setup_fwdata(const char *adt_path)
+         }
+ 
+         const u8 *adt_blob = adt_getprop(adt, node, rule->prop, &len);
++        if (!adt_blob && rule->optional) {
++            printf("%s: no ADT property '%s', skipped\n", __func__, rule->prop);
++            continue;
++        }
+         if (!adt_blob) {
+             printf("%s: missing ADT property '%s'\n", __func__, rule->prop);
+             goto err;
+@@ -186,9 +212,13 @@ struct sio_data *sio_setup_fwdata(const char *adt_path)
+         }
+ 
+         int nkeys = find_key_index(rule->keys, 0);
+-        u8 *sio_blob = add_fwdata(siodata, nkeys * rule->blobsize, rule->fw_param);
++        int outsize = rule->outsize ? rule->outsize : rule->blobsize;
++        u8 *sio_blob = add_fwdata(siodata, nkeys * outsize, rule->fw_param);
+         if (!sio_blob)
+             goto err;
++        for (int k = 0; k < nkeys; k++)
++            for (int b = rule->blobsize; b < outsize; b++)
++                sio_blob[k * outsize + b] = 0xff;
+ 
+         if (len % (rule->blobsize + 4) != 0) {
+             printf("%s: bad length %d of ADT property '%s', expected multiple of %d + 4\n",
+@@ -207,7 +237,7 @@ struct sio_data *sio_setup_fwdata(const char *adt_path)
+                 goto err;
+             }
+ 
+-            memcpy8(sio_blob + (key_idx * rule->blobsize), (void *)(p + 4), rule->blobsize);
++            memcpy8(sio_blob + (key_idx * outsize), (void *)(p + 4), rule->blobsize);
+         }
+     }
+ 
+diff --git a/src/smp.c b/src/smp.c
+index d5957aa..73746db 100644
+--- a/src/smp.c
++++ b/src/smp.c
+@@ -296,6 +296,7 @@ void smp_start_secondaries(void)
+          * implemented here at all.
+          */
+         case T8020:
++        case T8027:
+             cpu_start_off = CPU_START_OFF_S8000;
+             break;
+         case T8103:
+diff --git a/src/soc.h b/src/soc.h
+index 9c386ae..2049363 100644
+--- a/src/soc.h
++++ b/src/soc.h
+@@ -16,6 +16,7 @@
+ #define T8012    0x8012
+ #define T8015    0x8015
+ #define T8020    0x8020
++#define T8027    0x8027
+ 
+ #define T8103 0x8103
+ #define T8112 0x8112
+diff --git a/src/startup.c b/src/startup.c
+index 61afe16..a33d492 100644
+--- a/src/startup.c
++++ b/src/startup.c
+@@ -159,11 +159,42 @@ void dump_boot_args(struct boot_args *ba)
+ }
+ 
+ extern void get_device_info(void);
++#ifdef A12Z_MILESTONE_S
++/*
++ * Stage probe without any console: each milestone waits A12Z_MILESTONE_S on
++ * the CPU timer, so the time from bootx to the reset says how far m1n1 got.
++ */
++void a12z_ms(int n)
++{
++    if (n < 40)
++        return; /* RUN466: only the fine init_cpu points count */
++    /* CNTPCT at a fixed 24 MHz: CNTFRQ_EL0 may be 0 at handoff */
++    u64 start = mrs(CNTPCT_EL0);
++    while (mrs(CNTPCT_EL0) - start < (u64)A12Z_MILESTONE_S * 24000000ULL)
++        ;
++}
++
++void a12z_hard_reset(void)
++{
++    volatile u32 *wdt = (volatile u32 *)0x23d2b0000ULL;
++    wdt[0x1c / 4] = 0;
++    wdt[0x14 / 4] = 0x100000;
++    wdt[0x10 / 4] = 0;
++    wdt[0x1c / 4] = 4;
++    while (1)
++        ;
++}
++#define MS(n) a12z_ms(n)
++#else
++#define MS(n) do { } while (0)
++#endif
++
+ void _start_c(void *boot_args, void *base)
+ {
+     UNUSED(base);
+     u32 cpu_id = 0;
+ 
++    MS(1);
+     memset64(_bss_start, 0, _bss_end - _bss_start);
+     boot_args_addr = (u64)boot_args;
+     memcpy(&cur_boot_args, boot_args, sizeof(cur_boot_args));
+@@ -191,6 +222,7 @@ void _start_c(void *boot_args, void *base)
+     else
+         msr(TPIDR_EL1, cpu_id);
+ 
++    MS(2);
+     int ret = uart_init();
+     if (ret < 0) {
+         debug_putc('!');
+@@ -202,6 +234,7 @@ void _start_c(void *boot_args, void *base)
+     uart_puts("Initializing");
+     get_device_info();
+ 
++    MS(3);
+     printf("CPU init (MIDR: 0x%lx smp_id:0x%x)...\n", mrs(MIDR_EL1), smp_id());
+     init_cpu();
+     printf("\n");
+@@ -211,7 +244,9 @@ void _start_c(void *boot_args, void *base)
+     dump_boot_args(&cur_boot_args);
+     printf("\n");
+ 
++    MS(4);
+     exception_initialize();
++    MS(5);
+     m1n1_main();
+ }
+ 
+diff --git a/src/tunables.c b/src/tunables.c
+index ced789e..c3d241b 100644
+--- a/src/tunables.c
++++ b/src/tunables.c
+@@ -22,10 +22,15 @@ static int tunables_adt_find(const char *path, const char *prop, struct tunable_
+     }
+ 
+     info->tunable_raw = adt_getprop(adt, info->node_offset, prop, &info->tunable_len);
+-    if (info->tunable_raw == NULL || info->tunable_len == 0) {
++    if (info->tunable_raw == NULL) {
+         printf("tunable: Error getting ADT node %s property %s .\n", path, prop);
+         return -1;
+     }
++    /* T8027 (A12Z) live ADTs carry some tunable sets empty: nothing to do. */
++    if (info->tunable_len == 0) {
++        printf("tunable: %s %s is empty, skipped\n", path, prop);
++        return 0;
++    }
+ 
+     if (info->tunable_len % item_size) {
+         printf("tunable: tunable length needs to be a multiply of %d but is %d\n", item_size,
+diff --git a/src/usb.c b/src/usb.c
+index 36ca0b8..bbed22e 100644
+--- a/src/usb.c
++++ b/src/usb.c
+@@ -122,8 +122,17 @@ static int usb_drd_get_regs(u32 idx, struct usb_drd_regs *regs)
+         return -1;
+     }
+     if (adt_get_reg(adt, adt_drd_path, "reg", 3, &regs->drd_regs_unk3, NULL) < 0) {
+-        printf("usb: Error getting reg with index 3 for %s.\n", drd_path);
+-        return -1;
++        /*
++         * T8027 (A12Z): usb-drd0 has three regs and no pipehandler; the
++         * USB2 PHY is the AUSB-style block in atc-phy0 that Linux's
++         * apple,ausb-phy driver programs itself.
++         */
++        if (chip_id == T8027) {
++            regs->drd_regs_unk3 = 0;
++        } else {
++            printf("usb: Error getting reg with index 3 for %s.\n", drd_path);
++            return -1;
++        }
+     }
+ 
+     return 0;
+@@ -152,6 +161,22 @@ int usb_phy_bringup(u32 idx)
+     if (pmgr_adt_power_enable(path) < 0)
+         return -1;
+ 
++    if (chip_id == T8027) {
++        /*
++         * Domains are on; the AUSB PHY is left to Linux (apple,ausb-phy).
++         * Also power the dwc2 device controller iBoot uses for DFU
++         * (pmgr USB 112, C0_USBCTL 113, C0_USB2DEV 115, C0-USB-DART 177);
++         * it has no ADT node, so it is not covered by the paths above.
++         */
++        static const u32 t8027_usb_ps[] = {112, 113, 115, 119, 177};
++        for (size_t i = 0; i < ARRAY_SIZE(t8027_usb_ps); i++) {
++            if (pmgr_power_enable(t8027_usb_ps[i]) < 0)
++                printf("usb: T8027 pmgr %u enable failed\n", t8027_usb_ps[i]);
++        }
++        printf("usb: T8027 drd%u + usb2dev powered\n", idx);
++        return 0;
++    }
++
+     write32(usb_regs.atc + 0x08, 0x01c1000f);
+     write32(usb_regs.atc + 0x04, 0x00000003);
+     write32(usb_regs.atc + 0x04, 0x00000000);
+diff --git a/src/wdt.c b/src/wdt.c
+index b69d76d..207c801 100644
+--- a/src/wdt.c
++++ b/src/wdt.c
+@@ -57,3 +57,30 @@ void wdt_reboot(void)
+     write32(wdt_base + WDT_COUNT, 0);
+     write32(wdt_base + WDT_CTL, 4);
+ }
++
++/*
++ * A12Z bring-up: arm the primary watchdog as a self-recovery fallback. The
++ * kernel DT has no watchdog node, so Linux never touches it and the SoC
++ * resets <seconds> after this, unless /init fires it earlier on purpose.
++ * 24 MHz, so at most ~178 s fit in the 32-bit alarm.
++ */
++void wdt_arm(u32 seconds)
++{
++    if (!wdt_base)
++        return;
++
++    /*
++     * On T8027 writing COUNT=0 does not stick (RUN457/458: an absolute alarm
++     * fired at once, the free-running count was already past it), so the
++     * alarm is set relative to the count as read back.
++     */
++    write32(wdt_base + WDT_CTL, 0);
++    write32(wdt_base + WDT_COUNT, 0);
++    u32 now = read32(wdt_base + WDT_COUNT);
++    u64 alarm = (u64)now + (u64)seconds * 24000000ULL;
++    if (alarm > 0xffffffffULL)
++        alarm = 0xffffffffULL;
++    write32(wdt_base + WDT_ALARM, (u32)alarm);
++    write32(wdt_base + WDT_CTL, 4);
++    printf("Primary WDT armed: count 0x%x, alarm 0x%x (%u s)\n", now, (u32)alarm, seconds);
++}
+diff --git a/src/wdt.h b/src/wdt.h
+index 6a48601..2392e5e 100644
+--- a/src/wdt.h
++++ b/src/wdt.h
+@@ -3,7 +3,10 @@
+ #ifndef __WDT_H__
+ #define __WDT_H__
+ 
++#include "types.h"
++
+ void wdt_disable(void);
+ void wdt_reboot(void);
++void wdt_arm(u32 seconds);
+ 
+ #endif

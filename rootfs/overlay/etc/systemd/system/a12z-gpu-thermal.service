@@ -1,0 +1,12 @@
+[Unit]
+Description=A12Z GPU thermal guard (raises the GPU clock limit while the die is cool)
+After=multi-user.target
+
+[Service]
+ExecStart=/usr/local/bin/a12z-gpu-thermal.py
+ExecStopPost=/bin/sh -c 'echo 4 > /sys/module/agx/parameters/max_pstate'
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,41 @@
+#!/bin/bash
+# hold-gfx-sio.sh - the HOLDCMD the author boots with. Runs while the iPad sits in
+# iBSS recovery (05ac:1281), after the kernelcache upload and right before bootx:
+#   1. once per device: fetch the personal APTicket (scripts/make-ticket.sh fetch)
+#   2. GPU firmware (20G81 armfw_g11g.im4p) + ticket -> IMG4, send, "firmware"
+#   3. SIO firmware (24B156 SmartIOFirmware_ASCv2.im4p) + ticket -> IMG4, send, "firmware"
+#   4. send the boot set's kernelcache.img4 again
+# Needs BOOTDIR=<boot set name> in the environment (boot.sh / runboot.sh set it).
+# Cleaned from the author's tools/a12z-mini/hold-gfx-sio.sh; same order and the
+# same "report rc and carry on" behaviour for the irecovery calls.
+set -eu
+. "$(dirname "$0")/common.sh"
+: "${BOOTDIR:?BOOTDIR (boot set name) must be set}"
+: "${FW_DIR:?set FW_DIR in config.env}"
+REPO=$(cd "$BOOT_SCRIPTS/../.." && pwd)
+PERSONAL_DIR=${PERSONAL_DIR:-$(dirname "$APTICKET")}
+mkdir -p "$PERSONAL_DIR"
+
+# GPU firmware first (badapple order: gfx, then sio), same ticket. RUN501: the
+# agx driver writes the init block of 16.6.1 (20G81); 18.x and 27.x crash on it.
+G=${GFXFW:-$FW_DIR/20G81__iPad8,9/Firmware/agx/armfw_g11g.im4p}
+S=$FW_DIR/24B156__iPad8,9/Firmware/SmartIOFirmware_ASCv2.im4p
+TK=$APTICKET
+if [ ! -s "$TK" ]; then
+	# first boot of this device: ask Apple's TSS for the ticket (sends the
+	# device identifiers to Apple; needs Apple to still sign 24B156)
+	"$REPO/scripts/make-ticket.sh" fetch || exit 1
+fi
+"$IPSW" img4 create --im4p "$G" --im4m "$TK" --output "$PERSONAL_DIR/gfx-j417.img4" || exit 1
+rc=0; "$IRECOVERY" -f "$PERSONAL_DIR/gfx-j417.img4" || rc=$?; echo "gfx send rc=$rc"
+rc=0; "$IRECOVERY" -c firmware || rc=$?; echo "gfx firmware rc=$rc"
+sleep 1
+"$IPSW" img4 create --im4p "$S" --im4m "$TK" --output "$PERSONAL_DIR/sio-j417.img4" || exit 1
+ls -la "$PERSONAL_DIR/sio-j417.img4"
+rc=0; "$IRECOVERY" -f "$PERSONAL_DIR/sio-j417.img4" || rc=$?; echo "send rc=$rc"
+rc=0; "$IRECOVERY" -c firmware || rc=$?; echo "firmware rc=$rc"
+# Each firmware upload replaces the kernelcache in iBoot's load buffer: send it
+# again before bootx, otherwise bootx does nothing and the iPad stays in
+# recovery with the backlight on.
+rc=0; "$IRECOVERY" -f "$IMAGES_DIR/$BOOTDIR/kernelcache.img4" > /dev/null || rc=$?
+echo "kernelcache re-upload rc=$rc"

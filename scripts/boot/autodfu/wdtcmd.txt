@@ -1,0 +1,1 @@
+sync; python3 -c "import mmap,os,struct;f=os.open(\"/dev/mem\",os.O_RDWR|os.O_SYNC);m=mmap.mmap(f,0x4000,offset=0x23d2b0000);r=lambda o:struct.unpack(\"<I\",m[o:o+4])[0];w=lambda o,v:m.__setitem__(slice(o,o+4),struct.pack(\"<I\",v));w(0x1c,0);n=r(0x10);w(0x14,(n+0x100000)&0xffffffff);w(0x1c,4);print(\"armed\",hex(n))"

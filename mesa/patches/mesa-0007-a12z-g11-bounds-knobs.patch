@@ -1,0 +1,33 @@
+--- a/src/asahi/vulkan/hk_shader.c
++++ b/src/asahi/vulkan/hk_shader.c
+@@ -124,7 +124,14 @@
+       .null_storage_buffer_descriptor = true,
+    };
+ 
+-   return AGX_G11 ? &g11 : rs;
++   /* AGX_G11_ROBUST=0: analysis only, a fault wedges the GPU */
++   static int forced = -1;
++   if (forced < 0) {
++      const char *e = getenv("AGX_G11_ROBUST");
++      forced = !e || atoi(e);
++   }
++
++   return (AGX_G11 && forced) ? &g11 : rs;
+ }
+ 
+ const nir_shader_compiler_options *
+@@ -424,7 +431,13 @@
+ 
+    /* Bounds check compatibly with the hardware address mode */
+    nir_def *valid = check_in_bounds(b, intr);
+-   base = nir_bcsel(b, valid, base, nir_imm_int64(b, AGX_ZERO_PAGE_ADDRESS));
++   static int fast = -1;
++   if (fast < 0) {
++      const char *e = getenv("AGX_G11_BOUNDS");
++      fast = AGX_G11 && e && !strcmp(e, "fast");
++   }
++   if (!fast)
++      base = nir_bcsel(b, valid, base, nir_imm_int64(b, AGX_ZERO_PAGE_ADDRESS));
+    offset = bound_offset(b, valid, nir_scalar_resolved(offset, 0));
+ 
+    enum gl_access_qualifier access = nir_intrinsic_access(intr);

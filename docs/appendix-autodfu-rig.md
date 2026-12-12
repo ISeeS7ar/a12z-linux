@@ -1,0 +1,174 @@
+# Appendix: the author's automated AutoDFU rig (optional)
+
+This is the rig every one of the author's boots went through. It adds a small discrete USB-PD
+front end to the same Waveshare RP2350-USB-A board, so that the board itself can put the iPad into DFU
+with Apple's USB-PD vendor message (the "AutoDFU" VDM). Together with a watchdog reboot from Linux and
+host scripts that re-flash the board per attempt, a complete reboot into Linux needs no hand on the
+iPad. You do not need any of this for the simple flow in [07-booting.md](07-booting.md).
+
+Two RP2350 firmwares are used alternately on the one board:
+
+1. **AutoDFU wrapper** (`a12z-autodfu` repository, `rp2350_pd.uf2`): 5 V/500 mA PD contract, then the
+   Apple VDM over SOP''_Debug that puts the iPad into DFU (`05ac:1227`).
+2. **Passthrough exploit firmware** (`usbliter8-t8027`, see [03-firmware.md](03-firmware.md)): exploit,
+   then proxy, as in the simple flow.
+
+Scripts: [`scripts/boot/autodfu/`](../scripts/boot/autodfu/) (`a12z-reboot.sh`, `runboot.sh`,
+`wdtcmd.txt`), plus the shared `scripts/boot/hold-gfx-sio.sh` and `acmslow.py`. They call the host runner
+`tools/run448_linux_boot.py` from the `a12z-autodfu` repository.
+
+## A.1 Bill of materials
+
+| Part | Detail |
+|---|---|
+| MCU board | Waveshare RP2350-USB-A (as in [01-rig-hardware.md](01-rig-hardware.md)). |
+| USB-C breakout | Generic USB-C breakout on a breadboard; its original 4.7k/5.1k Rd resistors **removed**. Not documented by the author: exact product. |
+| USB-C cable | breakout <-> iPad. About 900 pF total on CC "iPad + cable + breadboard". Not documented by the author: cable type and length. |
+| Rp on CC1 | **12 kOhm from 3.3 V to CC1** (advertises Type-C 1.5 A before PD). |
+| CC2 | **56 kOhm from unswitched 5 V to CC2**, nothing else. CC1 and CC2 must never be connected. |
+| PD receive comparator | **LM393**; CC1 to LM393 pin 2 (-); output to GPIO6. Threshold "VREF 304 mV" (the author's bring-up notes: works, do not touch). Not documented by the author: how VREF is generated, output pull-up. |
+| PD transmit switch | GPIO8 pulls CC low through a transistor. The wrapper README and source comment say "GPIO8 -> 10k -> BC546 base"; the later bring-up notes (HANDOFF) say the BC546 was **replaced by a 2N7000 and the base resistor removed** because of the BC546 storage time. The sources disagree; the HANDOFF state is the later one. |
+| CC boost (TX edge assist) | Emitter follower: GPIO7 -> 10k -> BC546 base, base 12k to GND, collector 3.3 V, emitter -> **220 Ohm** -> CC (100-470 Ohm allowed), **no capacitor**. GPIO7 is high only while transmitting, high-impedance otherwise. |
+| CC ADC | CC1 -> 100k -> GPIO26/ADC0 -> 100k -> GND (divider by 2). |
+| VBUS switch | "5V -- MOSFET -- USB-C VBUS", "GPIO10 -> 100R -> 2N7000 gate (VBUS enable)". GPIO10 high = VBUS on. Not documented by the author: whether the 2N7000 drives a high-side P-MOSFET, and its part number. |
+| 5 V supply | "Unswitched 5 V source", "source up to 3 A, traces not quite". Not documented by the author: separate supply or the board's VBUS. |
+| D+/D- | From the breakout to the Waveshare USB-A port's D+/D- with the same names. Not documented by the author: how the breakout is joined to the USB-A port (plug, cut cable, wires). |
+
+### Pin table (RP2350A)
+
+| GPIO | Function | Used by |
+|---|---|---|
+| 6 | PD_RX, LM393 output (sampled by PIO1 SM2 at 8 MHz) | wrapper |
+| 7 | CC boost enable (emitter follower), high-Z when idle | wrapper (passthrough sets it to input) |
+| 8 | PD_TX (pulls CC low) | wrapper (passthrough drives it low) |
+| 10 | VBUS enable (100 Ohm -> 2N7000 gate) | wrapper switches it; passthrough holds it high |
+| 12 | PIO-USB D+ (iPad side, via the USB-A port) | wrapper (PIO0, core1), passthrough |
+| 13 | PIO-USB D- | wrapper, passthrough |
+| 16 | WS2812 status LED | wrapper, passthrough |
+| 26 | ADC0, CC voltage via 100k/100k | wrapper |
+
+### CC network
+
+```
+3.3V -- 12k -- CC1 (active AutoDFU orientation)
+                |
+                +--> LM393 pin 2 (-)  --> output to GPIO6
+                +--> PD_TX transistor (GPIO8)
+                +--> 220R -- emitter follower (GPIO7)
+                +--100k-- GPIO26 --100k-- GND
+
+5V (unswitched) -- 56k -- CC2
+
+5V -- MOSFET (GPIO10 via 100R -> 2N7000) -- USB-C VBUS
+```
+
+### Rules learned on this rig
+
+- **Plug orientation**: AutoDFU/PD only works with the iPad on the CC1 side. In the other orientation
+  only the default-current attach through CC2's 56k works. Symptom: CC1 constant about 3.05 V and no
+  sink found (wrapper `status`, "CC estimate"); fix: rotate the USB-C plug by 180 degrees.
+  Wrapper test: `cc` reads about 0.5 V attached, about 1.5 V on the wrong side.
+- **D+/D- swapped** gives a permanent SE1 (board D+ pull-up plus the iPad's pull-up on the wrong line).
+- **No current limit**: the wrapper offers exactly one PDO, 5 V / 500 mA, but the hardware does not
+  limit current. Under Linux the passthrough speaks no PD, the iPad sees only Rp 12k and draws about
+  465-505 mA; the battery drains on the rig. Higher PD offers (900-1600 mA) give a contract but then the
+  iPad takes no current at all.
+- **GND**: PD/VDM fine but no EP0 answer on PIO-USB -> check GND and connectors.
+- **Upstream risk** (usbliter8 README): an unresolved double initialisation of the iPad's USB-C
+  controller (ACE) after ROM re-entry may disturb later USB/VDM traffic. No permanent effect observed.
+
+## A.2 Building and flashing the AutoDFU wrapper
+
+Source: the `a12z-autodfu` repository (Pico SDK project; board, build type and pins are fixed in its
+`CMakeLists.txt`: `waveshare_rp2350_usb_a`, MinSizeRel, `PIO_USB_DP_PIN_DEFAULT=12`).
+
+```sh
+export PICO_SDK_PATH=$HOME/pico-sdk                     # Pico SDK 2.2.0
+export PICO_TOOLCHAIN_PATH=<full ARM GNU toolchain>/arm-none-eabi
+cd a12z-autodfu
+cmake -B build -G Ninja
+cmake --build build                                      # -> build/rp2350_pd.uf2
+```
+
+If the host tool `pioasm` fails on a fresh macOS because of missing libc++ headers, build only that once
+with `CPLUS_INCLUDE_PATH=/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/c++/v1 cmake
+--build build --target pioasmBuild`, then build again without the variable. Toolchain notes are in
+[03-firmware.md](03-firmware.md).
+
+**Reproducibility caveat:** the author's scripts flash a historical wrapper image
+(SHA-256 `c404ec91b0ad4838933a93974337fe1e0f25d1dbc437c9fe4742c7ac4c6735c6`, built 2026-08-30). No
+current build reproduces this hash and the source has changed since (for example the `pdoffer` command
+of RUN516). The boot flow uses only the PD/AutoDFU commands `safe`, `status`, `dfutry mon=0` and
+`usbdetect`. A wrapper built from today's source has not been used for a boot.
+
+First flash: hold BOOTSEL while plugging the board in, then `picotool load -v -x build/rp2350_pd.uf2`
+(or copy the UF2 to the `RP2350` volume). Afterwards the host runner switches firmwares itself.
+
+Wrapper console (USB CDC, VID:PID `2e8a:0009`, 115200): on start it prints
+`Startup safety state: VBUS OFF, PD_TX released.` and `PIO PD PHY: READY`. `safe` (or `pd stop`) releases
+PD_TX and switches VBUS off at any time.
+
+## A.3 Automated boot
+
+Configure `scripts/boot/config.env` (including the `AUTODFU_DIR`, `WRAPPER_UF2`, `PT_UF2` block), then:
+
+```sh
+# first boot, or iPad not in Linux:
+BOOTDIR=<bootset-name> scripts/boot/autodfu/runboot.sh RUN1 ~/a12z-logs/RUN1
+# reboot out of a running Linux and boot again:
+scripts/boot/autodfu/a12z-reboot.sh RUN2 ~/a12z-logs/RUN2 <bootset-name>
+```
+
+`HOLDCMD` defaults to `scripts/boot/hold-gfx-sio.sh` (the author always boots with it). What one try
+does (`run448_linux_boot.py --autodfu --bootx-at 23:59:59 --pwned-timeout 120 --watch-seconds 200`):
+
+1. BOOTSEL: if `picotool info` sees a BOOTSEL device, done; else vendor request `0x40/0x48/0x3838/0x3838`
+   to `2e8a:4747` or any `05ac:12xx` the passthrough shows; else `picotool reboot -f -u` (up to 5 tries).
+2. `picotool load -v -x` wrapper UF2, wait 3 s, open the CDC port found by `2e8a:0009` (exactly one
+   allowed), `safe`.
+3. AutoDFU for up to 240 s: `safe`, poll `status` until "CC estimate" < 2.0 V (sink present),
+   `dfutry mon=0` (PD contract + VDM header `0x316F`, VDOs `0x05AC8012 0x00000106 0x80010000` over
+   SOP''_Debug), then `usbdetect` must print `Apple DFU erkannt`. On `ABORT:` or no DFU: `safe`, 5 s, again.
+4. BOOTSEL again, `picotool load` the passthrough UF2, which exploits the DFU device at once.
+5. Wait 120 s for `05ac:1227` with `PWND:[` (then 4 s settle and re-find); `2e8a:4747` = exploit failed,
+   its ring log is read, the try ends with `status_device`.
+6. iBSS, recovery, devicetree, trustcache, kernelcache exactly as in [07-booting.md](07-booting.md), then
+   `bootx_hold`. `runboot.sh` kills the runner (so the passthrough stays on the board), runs HOLDCMD and
+   `irecovery -c bootx`.
+7. Up to 4 tries; each failed try starts again with AutoDFU. After 4 failures: `A12Z_DOWN`.
+
+`a12z-reboot.sh` first arms the iPad's watchdog from Linux (over ssh with the Python one-liner in
+`wdtcmd.txt`, or over the USB ACM console with `devmem` if the initramfs has no Python): `/dev/mem` at
+`0x23d2b0000`, write `0x1c=0`, read COUNT at `0x10`, write the alarm `0x14 = COUNT + 0x100000`, write
+`0x1c=4` (about 44 ms at 24 MHz). It then waits up to 60 s for `2e8a:4747`, runs `runboot.sh`, and polls ssh
+every 2 s (90 times); from the 30th poll on every 10th poll asks the ACM console whether it is the
+initramfs (`A12Z_UP initramfs`, exit 3). Only a live Linux can be left by watchdog: a crashed Linux with
+`panic=0` stays hung, and without ssh or ACM the script goes straight to AutoDFU.
+
+### Timing and success rate (author's logs)
+
+- Typical good try: AutoDFU done at about 22-25 s, passthrough loaded +3 s, PWND +5 s
+  (about 30 s), iBSS upload 51 s, recovery +4 s, devicetree/trustcache about 2 s, kernelcache (14.5 MB)
+  about 57 s, `bootx_hold` at about 150 s; HOLDCMD adds about 1 minute. About 5 minutes from start to ssh.
+  A failed exploit shows the status device at about 64 s; every failed try costs 3-4 minutes more.
+- RUN483-RUN499 (28 reboots): 18 first try, 4 second, 5 third, 1 failed four times; about 60 % per try.
+- 78 later run logs: 53 first try, 13 second, 4 third, 5 fourth, 3 failed all four, 1 without
+  result; about 61 % per try. Failure reasons: 34x `status_device` (exploit failed, "cannot re-discover"),
+  7x `RebootFreeDfuError` (AutoDFU not verified in 240 s), 7x `RuntimeError('RP2350 ...` (BOOTSEL/port not
+  reached). The root cause of the exploit failures has not been investigated.
+
+### Recovery rules specific to this rig
+
+- After a failed exploit, just run AutoDFU again (the scripts do it up to 4 times): a fresh VDM AutoDFU
+  from the hung DFU gives a usable new DFU; no force restart.
+- VBUS recovery (about 60 s VBUS on / 10 s off via the wrapper) reliably helped after probe errors; prefer
+  it to a manual reboot.
+- VDM action `0x105` (reboot) from a hung DFU did not work (0/5).
+- Never flash the passthrough while the iPad hangs or is off the bus: a freshly started passthrough stays
+  invisible to the computer until an iPad answers, and then the board cannot be reached.
+  BOOTSEL from a running passthrough works only while it shows `05ac:12xx` or `2e8a:4747`.
+- If the passthrough board is unreachable, it falls back to BOOTSEL by itself after 420 s without an iPad.
+- The safe end state of a hardware session is: wrapper flashed, `safe`, GPIO10 low, no PD contract. After a
+  successful boot the passthrough deliberately stays on the board and keeps VBUS on.
+- The runner's Python modules hard-code `/opt/homebrew/bin/irecovery` and `/opt/homebrew/bin/picotool`;
+  edit them on other hosts.

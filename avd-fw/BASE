@@ -1,0 +1,3 @@
+repository: https://github.com/AsahiLinux/avd-fw.git
+commit:     c870554fce20b9ee5ac46885c698d11e6a313948  (main, "CI: Add a `meson dist` workflow")
+apply:      patches/avd-fw-*.patch in name order (git apply)

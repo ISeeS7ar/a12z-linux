@@ -1,0 +1,85 @@
+# Build status
+
+State of the build scripts in `scripts/build/` and the images in `docker/` compared with the flow
+the author actually used to produce the boot sets that run on the device. Compiled 2026-12-12.
+
+Legend:
+
+- **identical**: same commands and flags as the author's working flow; only paths were made
+  generic.
+- **scripted, not run**: written from the author's scripts and recorded commands, but this cleaned
+  version has never been executed end to end.
+- **not reproducible yet**: something needed is missing; the reason is given.
+
+None of the cleaned scripts has been run yet. "identical" therefore describes the commands, not a
+test of the scripts.
+
+## Per step
+
+| Step | Status | Notes |
+|---|---|---|
+| `a12z-builder` image (`docker/builder/Dockerfile`) | identical | Same Dockerfile. Build command recorded as `docker build -t a12z-builder docker`; `--platform linux/arm64` added. Package versions and Rust "stable" are not pinned, so a later build gets newer tools than the author's. |
+| `a12z-mesa-builder` image (`docker/mesa/Dockerfile`) | identical | Same Dockerfile; recorded as `docker build -t a12z-mesa-builder mesa`; `--platform` added. Not pinned either. |
+| Volumes `a12z-src`, `a12z-mesa` | identical | `docker volume create a12z-src` is recorded; `a12z-mesa` was created implicitly by `docker run`, as here. |
+| `deps.sh` | scripted, not run | The author cloned badapple, hoolock-docs, linux-apfs-rw and m1n1 with `git clone --depth 1` (branch heads, unpinned). The pinned commits are the ones those clones are at. avd-fw is pinned to c870554fce20b9ee5ac46885c698d11e6a313948 (`avd-fw/BASE`). |
+| Linux patch stack | identical (verified) | Fresh checkout of `linux/BASE` plus `linux/patches` in name order equals the author's working tree file for file (checked 2026-12-12). |
+| `build-kernel.sh` | scripted, not run | Same apply order, apfs integration, config base and fragment, `make LLVM=1 ARCH=arm64 olddefconfig` and `Image.gz dtbs`. Changed: clone pinned to `linux/BASE` (author's was unpinned `--depth 1`); a patch that does not apply now aborts (the author's script printed `CONFLICT` and continued); `CONFIG_EXTRA_FIRMWARE_DIR` is replaced by `AVD_FW_DIR` while merging; full make output instead of `tail`. The author's day-to-day entry point (`rebuild.sh`) also copied driver files and ran edit scripts in the volume before building; that state has since been exported into `linux-01xx`, which is what the verification above covers. |
+| avd-fw patch stack | identical (verified) | `avd-fw/patches/avd-fw-0001-a12z-clover.patch` (the author's `diff -ruN` output with its header lines rewritten to `a/`/`b/` paths, hunks unchanged; new files as `--- /dev/null`) applies with `git apply` to c870554 and gives the author's source tree file for file (checked 2026-12-12 against a local checkout; the clone from GitHub inside `deps.sh` has not been run). |
+| AVD firmware (`build-avd-fw.sh`) | scripted, not run | Compile, link, vector table check and `objcopy` identical to the author's script; source now defaults to `build/avd-fw` from `deps.sh`. |
+| m1n1 patch stack | identical (verified) | Fresh checkout of `m1n1/BASE` plus `m1n1/patches` equals the author's working tree (checked 2026-12-12). |
+| `build-m1n1.sh` | scripted, not run | `make RELEASE=1 CHAINLOADING=1 USE_CLANG=1 BUILDSTD=1 ARCH=aarch64-none-elf` is exactly what built the m1n1 that booted on 2026-12-12 (confirmed by the author); no extra flags; only `-j` added. Older recorded bring-up builds with `ARCH=aarch64-none-elf` and `EXTRA_CFLAGS=-DA12Z_*` are not part of the current flow. |
+| Device tree (DTB) | identical | Same `cpp` and `dtc` invocation. |
+| `build-initramfs.sh` | scripted, not run | Same layout and the same `cpio -H newc -R 0:0 | gzip -9`. Firmware is taken from `FW_DIR` instead of the author's private paths; the Wi-Fi/BT files come from a `brcm/` directory instead of the author's tarball (same files). `a12z-dmlinear` is compiled with `gcc -static -O2`: the author's compile command was not recorded. New: the extent map is rejected unless it has `store`, `ext4` and `ext` lines. |
+| `pack.sh`, IMG4 steps | identical | Same `ipsw img4 create` calls (rdtr, rtsc, rkrn with `--compress lzss --extra monitor-stub.macho`), same filler manifest, same empty trust cache, same payload layout, same 64-byte workaround (now with a limit of 16 retries). The payload is concatenated on the host instead of in the container (same bytes). |
+| `pack.sh`, iBSS and DeviceTree | scripted, not run | The author's `pack.sh` extracted the **24B156** iBSS; the boot sets that work use the **22G100** iBSS, copied in by hand. Here the iBSS is a variable and the documentation prescribes 22G100. The DeviceTree is extracted with `ipsw img4 im4p extract` (as in badapple's Makefile); the author's extraction command was not recorded, but the resulting file was verified to be the 24B156 payload. |
+| Boot arguments | identical (with `SPEAKERS=1`) | Default plus `SPEAKERS=1` is the author's current command line. It differs from the `BOOTARGS.txt` of boot set 558 (that one has an extra `agx.rn_blocks=256` that was overridden later on the line, and no speaker parameter). |
+| `SHA256SUMS` in the boot set | identical | Same four files, same format. `BUILDINFO.txt` is new. |
+| Mesa (`build-mesa.sh`) | scripted, not run | Same commit, same patch order, same meson options and install step. Changed: applied patches are tracked by name and hash and a changed patch aborts (the author's script tracked names only); output goes to `out/mesa/`. |
+| Mesa on the device | not reproducible yet | The libraries on the device are a tarball install from 2026-12-08 plus several libraries swapped in one by one later. No clean rebuild from 24a0a3bd + `mesa-0001`...`mesa-0010` has been compared with what is installed (installed libgallium SHA-256 prefix `cb0ce66d8cf7523a`). |
+| `apply-patches.sh` | scripted, not run | Replaces the old top-level `apply.sh`; now checks the base commit and aborts on a failing patch (the old script used `set -e` but continued per patch with `&&`). |
+
+## Byte-identical output
+
+Not expected for `Image.gz`, the m1n1 Mach-O, the initramfs and `kernelcache.img4`: build times,
+cpio file times and unpinned toolchains differ. Reproduction is "same sources, same flags, same
+behaviour"; `BUILDINFO.txt` records the sources.
+
+## Open questions for the author
+
+1. Answered: the current stacks including `linux-0141`...`linux-0145` and
+   `m1n1-0101-t8027-review-fixes` were built and booted on 2026-12-12 as kernel #127. The author
+   checked GPU, display off/on with a picture checksum, s2idle, touch, speakers, USB3 and an
+   external monitor. (That kernel was built with the author's own flow, not with these scripts.)
+2. Answered: m1n1 is built with `ARCH=aarch64-none-elf`: a clean build with `aarch64-linux-gnu` fails at link time (outline atomics); the author's binary was an incremental mix of both.
+3. Answered: avd-fw comes from https://github.com/AsahiLinux/avd-fw at
+   c870554fce20b9ee5ac46885c698d11e6a313948; the Clover patch is in `avd-fw/patches/`.
+4. Which DeviceTree should the tutorial prescribe: 24B156 (boot sets 551 and later) or 22G100
+   (up to 550)? Both boot; the switch is undocumented.
+5. Command used to compile `a12z-dmlinear` (this repository assumes `gcc -static -O2` in
+   `a12z-builder`).
+6. Should the Rust toolchain and the Debian snapshot in the images be pinned (for example
+   `--default-toolchain <version>` and a snapshot.debian.org date)? `m1n1-0016-wcslen-for-rust-1.99`
+   suggests m1n1 is sensitive to the Rust version.
+7. Mesa: rebuild once from the patch stack and compare with the libraries on the device, or install
+   the clean build and re-test.
+8. `README.md` still points at `apply.sh`, `linux/build-kernel.sh` and `pack.sh`, which moved to
+   `scripts/build/`.
+
+## End-to-end run (2026-12-12)
+
+The build part was run once from scratch on the author's build machine (macOS, Apple Silicon, Docker
+Desktop) in a separate checkout, with a freshly built container image and a new source volume:
+`docker build` of `docker/builder`, `deps.sh`, `build-avd-fw.sh`, `build-kernel.sh`, `build-m1n1.sh`,
+`scripts/fetch-firmware.sh` (all downloads from Apple's CDN, every checksum matched the author's
+files), `pack.sh` with `SPEAKERS=1`.
+
+- The AVD firmware came out byte-identical to the author's.
+- `devicetree.img4`, `iBSS.patched.raw` and `trustcache.img4` came out byte-identical to the author's
+  boot set.
+- The resulting boot set was booted on the author's iPad with his automated rig and passed the same
+  checks as his own build: 60 GPU load/idle switches without a fault, 7 screen off/on cycles with an
+  unchanged panel checksum (3 of them through s2idle), 8 sleep cycles, no new kernel warnings.
+- Two defects were found and fixed by this run: `fs/apfs/version.h` was not generated, and a clean m1n1
+  build needs `ARCH=aarch64-none-elf`.
+
+Not run: `build-mesa.sh` and the Mesa container, an x86 host, a Linux host.

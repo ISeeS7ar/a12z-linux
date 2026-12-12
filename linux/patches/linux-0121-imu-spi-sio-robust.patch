@@ -1,0 +1,178 @@
+--- a/drivers/iio/imu/bmi282.c
++++ b/drivers/iio/imu/bmi282.c
+@@ -28,6 +28,8 @@
+ struct bmi282_data {
+ 	struct spi_device *spi;
+ 	struct iio_mount_matrix orientation;
++	s16 last[8];	/* last good sample, by register */
++	u8 have;
+ };
+ 
+ static const struct iio_mount_matrix *
+@@ -70,14 +72,28 @@
+ 	struct bmi282_data *data = iio_priv(indio_dev);
+ 	u8 reg = BMI282_READ | chan->address;
+ 	__le16 raw;
+-	int ret;
++	int ret, i;
+ 
+ 	switch (mask) {
+ 	case IIO_CHAN_INFO_RAW:
++		/*
++		 * The bus loses a transfer now and then. An error here reaches
++		 * iio-sensor-proxy as a missing axis and turns the screen, so
++		 * try again and then fall back on the last good sample.
++		 */
++		i = (chan->address >> 1) & 7;
+ 		ret = spi_write_then_read(data->spi, &reg, 1, &raw, 2);
+ 		if (ret)
+-			return ret;
++			ret = spi_write_then_read(data->spi, &reg, 1, &raw, 2);
++		if (ret) {
++			if (!(READ_ONCE(data->have) & BIT(i)))
++				return ret;
++			*val = READ_ONCE(data->last[i]);
++			return IIO_VAL_INT;
++		}
+ 		*val = (s16)le16_to_cpu(raw);
++		WRITE_ONCE(data->last[i], *val);
++		data->have |= BIT(i);
+ 		return IIO_VAL_INT;
+ 	case IIO_CHAN_INFO_SCALE:
+ 		*val = 0;
+--- a/drivers/spi/spi-apple.c
++++ b/drivers/spi/spi-apple.c
+@@ -136,6 +136,7 @@
+ #define APPLE_SPI_TIMEOUT_MS		200
+ 
+ struct apple_spi {
++	u32 stalls;
+ 	void __iomem      *regs;        /* MMIO register address */
+ 	struct clk        *clk;         /* bus clock */
+ 	struct completion done;         /* wake-up from interrupt */
+@@ -492,7 +493,13 @@
+ 		msecs_to_jiffies(APPLE_SPI_TIMEOUT_MS + ms);
+ 	u32 tx_left = words, rx_left = words;
+ 	u32 status, n, v;
++	bool late = false;
++	const u8 *tx0 = *tx;
++	ktime_t stall_at;
++	int restarts = 0;
+ 
++again:
++	stall_at = ktime_add_ms(ktime_get(), ms + 5);
+ 	reg_write(spi, APPLE_SPI_STATUS, APPLE_SPI_LEGACY_STATUS_CLEAR);
+ 	reg_write(spi, APPLE_SPI_CFG, cfg);
+ 	reg_write(spi, APPLE_SPI_TXCNT, words);
+@@ -501,16 +508,43 @@
+ 		  APPLE_SPI_CTRL_TX_RESET | APPLE_SPI_CTRL_RX_RESET);
+ 
+ 	while (rx_left) {
+-		if (time_after(jiffies, timeout)) {
+-			dev_err(&ctlr->dev, "transfer timed out (%u tx, %u rx left)\n",
+-				tx_left, rx_left);
++		/*
++		 * This loop can be scheduled away for longer than the timeout,
++		 * so look at the FIFOs once more after the deadline has passed.
++		 */
++		if (late) {
++			dev_err_ratelimited(&ctlr->dev,
++				"transfer timed out (%u tx, %u rx left, status %#x ctrl %#x)\n",
++				tx_left, rx_left, reg_read(spi, APPLE_SPI_STATUS),
++				reg_read(spi, APPLE_SPI_CTRL));
+ 			reg_write(spi, APPLE_SPI_CTRL, 0);
+ 			return -ETIMEDOUT;
+ 		}
++		late = time_after(jiffies, timeout);
+ 
+ 		status = reg_read(spi, APPLE_SPI_STATUS);
+ 		reg_write(spi, APPLE_SPI_STATUS, status);
+ 
++		/*
++		 * Now and then the block sits there with the whole transfer in
++		 * its TX FIFO and RUN set, and never clocks a bit (status 0xb0
++		 * for two words). Nothing has reached the device, so start the
++		 * run again.
++		 */
++		if (words <= APPLE_SPI_FIFO_DEPTH && !tx_left && rx_left == words &&
++		    FIELD_GET(APPLE_SPI_LEGACY_STATUS_TXLVL, status) == words &&
++		    !FIELD_GET(APPLE_SPI_LEGACY_STATUS_RXLVL, status) &&
++		    restarts < 3 && ktime_after(ktime_get(), stall_at)) {
++			reg_write(spi, APPLE_SPI_CTRL, 0);
++			restarts++;
++			if (is_power_of_2(++spi->stalls))
++				dev_info(&ctlr->dev, "%u transfers stalled before their first word and were restarted (status %#x)\n",
++					 spi->stalls, status);
++			tx_left = words;
++			*tx = tx0;
++			goto again;
++		}
++
+ 		n = min(FIELD_GET(APPLE_SPI_LEGACY_STATUS_RXLVL, status), rx_left);
+ 		rx_left -= n;
+ 		while (n--) {
+--- a/drivers/dma/apple-sio.c
++++ b/drivers/dma/apple-sio.c
+@@ -270,13 +270,30 @@
+ 	struct sio_chan *siochan = to_sio_chan(chan);
+ 	struct sio_tx *siotx = NULL;
+ 	int i, nperiods = buf_len / period_len;
++	int used = bitmap_weight(siochan->host->desc_allocated, SIO_NO_DESC_SLOTS);
+ 
+-	if (direction != sio_chan_direction(siochan->no))
++	if (direction != sio_chan_direction(siochan->no)) {
++		dev_warn_ratelimited(siochan->host->dev, "chan %d: prep with direction %d\n",
++				     siochan->no, direction);
+ 		return NULL;
++	}
++
++	/* RUN522: who still holds descriptors when a stream starts? */
++	if (used)
++		dev_warn_ratelimited(siochan->host->dev,
++			"chan %d: prep of %d periods with %d descriptors in use; current tx %p terminated %d inflight %d, work %s\n",
++			siochan->no, nperiods, used, siochan->current_tx,
++			siochan->current_tx ? siochan->current_tx->terminated : -1,
++			siochan->current_tx ? siochan->current_tx->ninflight : -1,
++			work_busy(&siochan->terminate_wq) ? "busy" : "idle");
+ 
+ 	siotx = kzalloc(struct_size(siotx, siodesc, nperiods), GFP_NOWAIT);
+-	if (!siotx)
++	if (!siotx) {
++		dev_warn_ratelimited(siochan->host->dev,
++			"chan %d: no memory for %d periods (buffer %zu, period %zu)\n",
++			siochan->no, nperiods, buf_len, period_len);
+ 		return NULL;
++	}
+ 
+ 	init_completion(&siotx->done);
+ 	siotx->period_len = period_len;
+@@ -287,6 +304,9 @@
+ 
+ 		siotx->siodesc[i] = d = sio_alloc_desc(siochan->host);
+ 		if (!d) {
++			dev_warn_ratelimited(siochan->host->dev,
++				"chan %d: out of descriptors at period %d of %d (buffer %zu, period %zu), %d were in use\n",
++				siochan->no, i, nperiods, buf_len, period_len, used);
+ 			siotx->vd.tx.chan = &siochan->vc.chan;
+ 			sio_tx_free(&siotx->vd);
+ 			return NULL;
+@@ -739,7 +759,7 @@
+ 		return -ENOMEM;
+ 
+ 	sio->shmem_desc_base = (struct sio_coproc_desc *) (sio->shmem + 56);
+-	sio->desc_allocated = devm_kzalloc(sio->dev, SIO_NO_DESC_SLOTS / 32,
++	sio->desc_allocated = devm_kzalloc(sio->dev, BITS_TO_LONGS(SIO_NO_DESC_SLOTS) * sizeof(long),
+ 					   GFP_KERNEL);
+ 	if (!sio->desc_allocated)
+ 		return -ENOMEM;
+--- a/sound/soc/apple/mca.c
++++ b/sound/soc/apple/mca.c
+@@ -1067,7 +1067,7 @@
+ 	hw.info = SNDRV_PCM_INFO_MMAP | SNDRV_PCM_INFO_MMAP_VALID |
+ 		  SNDRV_PCM_INFO_INTERLEAVED;
+ 	hw.periods_min = 2;
+-	hw.periods_max = UINT_MAX;
++	hw.periods_max = 64;	/* apple-sio: one descriptor per period */
+ 	hw.period_bytes_min = 256;
+ 	hw.period_bytes_max = dma_get_max_seg_size(dma_dev);
+ 	hw.buffer_bytes_max = SIZE_MAX;

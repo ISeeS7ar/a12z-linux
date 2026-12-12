@@ -1,0 +1,13 @@
+#!/bin/bash
+# a12z-usb-role host|device|auto|status (on the iPad, root): which controller has the USB-C port's data lines.
+#   device: dwc2 gadget (ACM console to the rig); host: dwc3/xHCI.
+# The Type-C controller sets this by itself on every plug event; this script overrides it by hand
+# until the next event ("auto" asks for the controller's current role again by reading it).
+R=$(ls -d /sys/class/usb_role/*phy-role-switch)/role; T=/sys/class/typec/port0/data_role
+case "$1" in
+host|device) echo $1 > $R; sleep 3;;
+auto) grep -q '\[host\]' $T && echo host > $R || echo device > $R; sleep 3;;
+status) ;;
+*) echo "usage: a12z-usb-role host|device|auto|status"; exit 1;;
+esac
+echo "role: $(cat $R) (Type-C: data $(grep -o '\[.*\]' $T) power $(grep -o '\[.*\]' /sys/class/typec/port0/power_role))"

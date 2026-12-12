@@ -1,0 +1,3 @@
+# ct720 under the iPad glass: raw counts are heavily attenuated. Rough
+# calibration (no lux meter): scale 0.5 puts a normally lit room at ~100 lux.
+ACTION=="add", SUBSYSTEM=="iio", ATTR{name}=="ct720", ATTR{in_illuminance_scale}="0.5"

@@ -1,0 +1,4 @@
+#!/bin/sh
+# after waking up, have a12z-powerkey switch the screen on (the kernel swallows the waking key press)
+[ "$1" = post ] && systemctl kill -s USR1 a12z-powerkey.service
+exit 0

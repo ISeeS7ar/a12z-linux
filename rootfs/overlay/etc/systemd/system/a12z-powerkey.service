@@ -1,0 +1,11 @@
+[Unit]
+Description=A12Z side button blanks and wakes the screen
+After=multi-user.target
+
+[Service]
+ExecStart=/usr/local/bin/a12z-powerkey.py
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

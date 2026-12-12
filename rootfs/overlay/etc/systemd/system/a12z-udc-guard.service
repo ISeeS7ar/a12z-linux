@@ -1,0 +1,9 @@
+[Unit]
+Description=Keep the USB gadget off the bus without a host
+
+[Service]
+ExecStart=/usr/local/sbin/a12z-udc-guard
+Restart=always
+
+[Install]
+WantedBy=multi-user.target

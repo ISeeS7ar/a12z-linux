@@ -1,0 +1,3 @@
+repository: https://github.com/HoolockLinux/linux.git
+commit:     6831bc701a6ce059e71e5aaa9488c9195bea6927  (Linux 7.3-rc1 based)
+apply:      patches/linux-*.patch in name order (git apply)

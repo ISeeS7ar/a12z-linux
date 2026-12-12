@@ -1,0 +1,13 @@
+#!/bin/bash
+# the dwc2 gadget restarts its controller every 15 s while no USB host configures it, and each restart
+# stops one CPU for ~155 ms (delays under a spinlock with interrupts off): audible and visible hitches.
+# Until the kernel is fixed, keep the gadget off the bus unless a host is really attached (Type-C partner
+# present and the port in the device role), as at the rig.
+U=$(ls -d /sys/class/udc/*usbdev | head -1)/soft_connect
+T=/sys/class/typec/port0
+last=
+while :; do
+	if [ -e $T-partner ] && grep -q "\[device\]" $T/data_role; then want=connect; else want=disconnect; fi
+	if [ "$want" != "$last" ]; then echo $want > $U && last=$want; fi
+	sleep 2
+done

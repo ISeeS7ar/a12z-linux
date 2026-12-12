@@ -1,0 +1,12 @@
+[Unit]
+Description=J417 speakers: stereo follows the screen orientation
+After=sound.target iio-sensor-proxy.service
+Wants=iio-sensor-proxy.service
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/local/sbin/j417-rotate.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,121 @@
+--- a/src/asahi/compiler/agx_pack.c
++++ b/src/asahi/compiler/agx_pack.c
+@@ -1239,6 +1239,32 @@
+       assert_register_is_aligned(I, offset);
+       unsigned R = offset.value;
+ 
++      if (AGX_G11) {
++         /*
++          * Apple's end-of-tile programs (AGXMetalA12.bundle/ds.g11p, eot_uber):
++          * the image write opcode 0x31 with bit 6 for a block, six bytes. The
++          * register with the tilebuffer offset in 16-bit halves at 15:10, the
++          * PBE state at 23:20 and 35:32, the tilebuffer format at 31:28, 0x1
++          * at 27:24 and 0x14 in byte 5. Layered targets set bit 7 and take
++          * the layer register at 19:16 and 39:36. Bits 9:8 are 1, and 2 for
++          * what is probably multisampling.
++          */
++         pack_assert(I, Tt == 0 && U == 0 && T < 256 && R < 64);
++         uint64_t raw = 0x71 | (1 << 8) | ((uint64_t)R << 10) |
++                        ((uint64_t)(T & 0xf) << 20) | (1 << 24) |
++                        ((uint64_t)F << 28) | ((uint64_t)(T >> 4) << 32) |
++                        ((uint64_t)0x14 << 40);
++
++         if (I->explicit_coords) {
++            pack_assert(I, C < 256);
++            raw |= 0x80 | ((uint64_t)(C & 0xf) << 16) |
++                   ((uint64_t)(C >> 4) << 36);
++         }
++
++         memcpy(util_dynarray_grow_bytes(emission, 1, 6), &raw, 6);
++         break;
++      }
++
+       bool unk1 = true;
+ 
+       /* This bit has weird behaviour with the interaction of the texture state
+--- a/src/asahi/lib/agx_bg_eot.c
++++ b/src/asahi/lib/agx_bg_eot.c
+@@ -160,7 +160,8 @@
+        * Skip them. If blits are needed with spilled render targets, other parts
+        * of the driver need to implement them.
+        */
+-      if (key->tib.spilled[rt])
++      if (key->tib.spilled[rt] &&
++          !(key->tib.g11_tib[rt] && agx_g11_blkst()))
+          continue;
+ 
+       assert(key->op[rt] == AGX_EOT_STORE);
+--- a/src/asahi/lib/agx_nir_lower_tilebuffer.c
++++ b/src/asahi/lib/agx_nir_lower_tilebuffer.c
+@@ -460,11 +460,12 @@
+       /* Background reloads (fb_fetch_output, agx_bg_eot.c) only fill G11's
+        * tilebuffer: writing memory back would race the draws.
+        */
+-      if (tib->spilled[rt] && !(tib->g11_tib[rt] && sem.fb_fetch_output)) {
++      if (tib->spilled[rt] &&
++          !(tib->g11_tib[rt] && (sem.fb_fetch_output || agx_g11_blkst()))) {
+          store_memory(b, ctx->bindless_base, tib->nr_samples, logical_format,
+                       rt, value, ctx->write_samples);
+          ctx->any_memory_stores = true;
+-      } else {
++      } else if (!tib->g11_tib[rt]) {
+          store_tilebuffer(b, tib, format, logical_format, rt, value,
+                           ctx->write_samples, write_mask);
+       }
+--- a/src/asahi/lib/agx_tilebuffer.h
++++ b/src/asahi/lib/agx_tilebuffer.h
+@@ -5,6 +5,7 @@
+ 
+ #pragma once
+ 
++#include <stdlib.h>
+ #include <assert.h>
+ #include <stdbool.h>
+ #include <stdint.h>
+@@ -96,6 +97,24 @@
+    return 0;
+ }
+ 
++/*
++ * G11: write tilebuffer render targets to memory in the end-of-tile program
++ * with block stores (Apple's eot_uber, ds.g11p) instead of an image write per
++ * fragment. On by default, AGX_G11_BLKST=0 turns it off.
++ */
++static inline bool
++agx_g11_blkst(void)
++{
++   static int on = -1;
++
++   if (on < 0) {
++      const char *e = getenv("AGX_G11_BLKST");
++      on = !e || atoi(e);
++   }
++
++   return AGX_G11 && on;
++}
++
+ /* G11: whether every render target is also in the tilebuffer */
+ static inline bool
+ agx_g11_tib_all(const struct agx_tilebuffer_layout *layout)
+--- a/src/gallium/drivers/asahi/agx_batch.c
++++ b/src/gallium/drivers/asahi/agx_batch.c
+@@ -134,6 +134,8 @@
+       if (mode < 0) {
+          const char *e = getenv("AGX_G11_TIB");
+          mode = e ? atoi(e) : 1;
++         if (agx_g11_blkst())
++            mode = 2;
+       }
+ 
+       /* 0 never, 1 targets that needed it before, 2 always */
+--- a/src/gallium/drivers/asahi/agx_state.c
++++ b/src/gallium/drivers/asahi/agx_state.c
+@@ -5550,7 +5550,7 @@
+           ((batch->draw | batch->clear) & PIPE_CLEAR_COLOR)) {
+          agx_flush_batch_for_reason(ctx, batch, "G11 render target read");
+          batch = agx_get_batch(ctx);
+-         batch->g11_tib = copied != 0;
++         batch->g11_tib = copied != 0 || agx_g11_blkst();
+       }
+    }
+ 

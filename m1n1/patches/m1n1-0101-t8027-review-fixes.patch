@@ -1,0 +1,235 @@
+diff --git a/src/cpufreq.c b/src/cpufreq.c
+index 56c10f4..8c25639 100644
+--- a/src/cpufreq.c
++++ b/src/cpufreq.c
+@@ -644,7 +644,7 @@ int cpufreq_init(void)
+         return cpufreq_init_t8020();
+     /*
+      * T8027 (A12X/Z): same cluster DVFS and PMGR voltage block as T8020
+-     * (RUN478: rail control 0x023fff00, rails 0xa0020 P / 0xa0024 E at the
++     * (measured: rail control 0x023fff00, rails 0xa0020 P / 0xa0024 E at the
+      * pstate 2 codes), so hand the rails to software the same way.
+      */
+     if (chip_id == T8027)
+diff --git a/src/kboot.c b/src/kboot.c
+index 103a5aa..77ba99f 100644
+--- a/src/kboot.c
++++ b/src/kboot.c
+@@ -1023,6 +1023,8 @@ static int dt_set_wifi(void)
+      */
+     uint8_t info[16];
+     if (ADT_GETPROP_ARRAY(adt, anode, "wifi-antenna-sku-info", info) < 0) {
++        if (chip_id != T8027)
++            bail("ADT: Failed to get wifi-antenna-sku-info\n");
+         printf("ADT: no wifi-antenna-sku-info\n");
+     } else {
+         char antenna[8];
+diff --git a/src/sio.c b/src/sio.c
+index 6a72d30..0e1dc0c 100644
+--- a/src/sio.c
++++ b/src/sio.c
+@@ -4,14 +4,16 @@
+ #include "errno.h"
+ #include "malloc.h"
+ #include "sio.h"
++#include "soc.h"
+ #include "types.h"
+ #include "utils.h"
+ 
+ // Reuse pages for different data sections, if space allows it
+ #define MERGE_SIO_FWDATA
+ 
+-// A12Z loads the SIO firmware of the installed iPadOS (27.x), see copy_rules
+-#define SIO_DMASHIM_SQSP
++// T8027 (A12Z) loads the SIO firmware of the installed iPadOS (27.x), whose
++// parameter layout differs; see the *_t8027 fields in copy_rules. Every other
++// SoC keeps the upstream layout.
+ 
+ #define SIO_KEY(s)  _SIO_KEY(#s)
+ #define _SIO_KEY(s) (((s)[0] << 24) | ((s)[1] << 16) | ((s)[2] << 8) | (s)[3])
+@@ -90,9 +92,13 @@ struct copy_rule {
+     int blobsize;
+     u32 nkeys;
+     const char *keys[12];
+-    bool optional;
+-    // size of one entry as the firmware wants it, if larger than the ADT's; the rest is 0xff
+-    int outsize;
++    // T8027 only: the property may be missing from the ADT
++    bool optional_t8027;
++    // T8027 only: key order, if it differs from keys
++    const char *keys_t8027[12];
++    // T8027 only: size of one entry as the firmware wants it, if larger than
++    // the ADT's; the rest is 0xff
++    int outsize_t8027;
+ };
+ 
+ #define SPACER "\xff\xff\xff\xff"
+@@ -102,7 +108,7 @@ struct copy_rule copy_rules[] = {
+         // not in the J417 (A12Z) ADT
+         .prop = "asio-ascwrap-tunables",
+         .fw_param = PARAM_TUNABLES,
+-        .optional = true,
++        .optional_t8027 = true,
+     },
+     {
+         .blobsize = 0x1b80,
+@@ -122,28 +128,24 @@ struct copy_rule copy_rules[] = {
+         .fw_param = PARAM_MAP_RANGE,
+         .blobsize = 16,
+         .keyed = true,
+-        // order from AppleSmartIO2 (iPadOS 27.2.1): MINI, AOPA, AOPG, MISC
+-        .keys = {"MINI", "AOPA", "AOPG", "MISC", NULL},
++        .keys = {SPACER, SPACER, SPACER, "MISC", NULL},
++        // T8027: order from AppleSmartIO2 (iPadOS 27.2.1): MINI, AOPA, AOPG, MISC
++        .keys_t8027 = {"MINI", "AOPA", "AOPG", "MISC", NULL},
+     },
+     {
+         .prop = "dmashim",
+         .fw_param = PARAM_DMASHIM_DATA,
+         .blobsize = 32,
+-#ifdef SIO_DMASHIM_SQSP
+-        // this firmware's entries are 36 bytes: the ADT's 32 and a fourth,
+-        // optional interrupt, 0xffffffff for none (SIO firmware 27.2.1,
+-        // loop at 0x64d0; with 32 the SAUD FIFO capacity reads as 0 and the
+-        // first stream dies with "Fifo allocation overflow 768:0")
+-        .outsize = 36,
+-#endif
++        // T8027: this firmware's entries are 36 bytes: the ADT's 32 and a
++        // fourth, optional interrupt, 0xffffffff for none (SIO firmware
++        // 27.2.1, loop at 0x64d0; with 32 the SAUD FIFO capacity reads as 0
++        // and the first stream dies with "Fifo allocation overflow 768:0")
++        .outsize_t8027 = 36,
+         .keyed = true,
+-        // AppleSmartIO2 (iPadOS 27.2.1) has SQSP before ADMA; the firmware
+-        // loaded on A12Z is that version's
+-#ifdef SIO_DMASHIM_SQSP
+-        .keys = {"SSPI", "SUAR", "SAUD", "SQSP", "ADMA", "AAUD", NULL},
+-#else
+         .keys = {"SSPI", "SUAR", "SAUD", "ADMA", "AAUD", NULL},
+-#endif
++        // T8027: AppleSmartIO2 (iPadOS 27.2.1) has SQSP before ADMA; the
++        // firmware loaded on A12Z is that version's
++        .keys_t8027 = {"SSPI", "SUAR", "SAUD", "SQSP", "ADMA", "AAUD", NULL},
+     },
+     {
+         // it seems 'device_type' must go after 'dmashim'
+@@ -151,7 +153,9 @@ struct copy_rule copy_rules[] = {
+         .fw_param = PARAM_DEVICE_TYPE,
+         .blobsize = 8,
+         .keyed = true,
+-        .keys = {"dSPI", "dUAR", "dMCA", "dDPA", "dPDM", "dALE", "dAMC", "dAPD", "dQSP", NULL},
++        .keys = {"dSPI", "dUAR", "dMCA", "dDPA", "dPDM", "dALE", "dAMC", "dAPD", NULL},
++        .keys_t8027 = {"dSPI", "dUAR", "dMCA", "dDPA", "dPDM", "dALE", "dAMC", "dAPD", "dQSP",
++                       NULL},
+     },
+ };
+ 
+@@ -184,6 +188,8 @@ struct sio_data *sio_setup_fwdata(const char *adt_path)
+ 
+     for (int i = 0; i < (int)ARRAY_SIZE(copy_rules); i++) {
+         struct copy_rule *rule = &copy_rules[i];
++        bool t8027 = chip_id == T8027;
++        const char **keys = (t8027 && rule->keys_t8027[0]) ? rule->keys_t8027 : rule->keys;
+         u32 len;
+ 
+         if (!rule->prop) {
+@@ -194,7 +200,7 @@ struct sio_data *sio_setup_fwdata(const char *adt_path)
+         }
+ 
+         const u8 *adt_blob = adt_getprop(adt, node, rule->prop, &len);
+-        if (!adt_blob && rule->optional) {
++        if (!adt_blob && t8027 && rule->optional_t8027) {
+             printf("%s: no ADT property '%s', skipped\n", __func__, rule->prop);
+             continue;
+         }
+@@ -211,8 +217,8 @@ struct sio_data *sio_setup_fwdata(const char *adt_path)
+             continue;
+         }
+ 
+-        int nkeys = find_key_index(rule->keys, 0);
+-        int outsize = rule->outsize ? rule->outsize : rule->blobsize;
++        int nkeys = find_key_index(keys, 0);
++        int outsize = (t8027 && rule->outsize_t8027) ? rule->outsize_t8027 : rule->blobsize;
+         u8 *sio_blob = add_fwdata(siodata, nkeys * outsize, rule->fw_param);
+         if (!sio_blob)
+             goto err;
+@@ -229,7 +235,7 @@ struct sio_data *sio_setup_fwdata(const char *adt_path)
+         for (u32 off = 0; off + rule->blobsize <= len; off += (rule->blobsize + 4)) {
+             const u8 *p = &adt_blob[off];
+             u32 key = *((u32 *)p);
+-            int key_idx = find_key_index(rule->keys, key);
++            int key_idx = find_key_index(keys, key);
+ 
+             if (key_idx >= nkeys) {
+                 printf("%s: unknown key %x found in ADT property '%s'\n", __func__, key,
+diff --git a/src/startup.c b/src/startup.c
+index a33d492..efbdb32 100644
+--- a/src/startup.c
++++ b/src/startup.c
+@@ -167,7 +167,7 @@ extern void get_device_info(void);
+ void a12z_ms(int n)
+ {
+     if (n < 40)
+-        return; /* RUN466: only the fine init_cpu points count */
++        return; /* only the fine init_cpu points count */
+     /* CNTPCT at a fixed 24 MHz: CNTFRQ_EL0 may be 0 at handoff */
+     u64 start = mrs(CNTPCT_EL0);
+     while (mrs(CNTPCT_EL0) - start < (u64)A12Z_MILESTONE_S * 24000000ULL)
+diff --git a/src/tunables.c b/src/tunables.c
+index c3d241b..ae8adc5 100644
+--- a/src/tunables.c
++++ b/src/tunables.c
+@@ -1,6 +1,7 @@
+ /* SPDX-License-Identifier: MIT */
+ 
+ #include "adt.h"
++#include "soc.h"
+ #include "tunables.h"
+ #include "types.h"
+ #include "utils.h"
+@@ -22,7 +23,7 @@ static int tunables_adt_find(const char *path, const char *prop, struct tunable_
+     }
+ 
+     info->tunable_raw = adt_getprop(adt, info->node_offset, prop, &info->tunable_len);
+-    if (info->tunable_raw == NULL) {
++    if (info->tunable_raw == NULL || (info->tunable_len == 0 && chip_id != T8027)) {
+         printf("tunable: Error getting ADT node %s property %s .\n", path, prop);
+         return -1;
+     }
+diff --git a/src/wdt.c b/src/wdt.c
+index 207c801..4fb947f 100644
+--- a/src/wdt.c
++++ b/src/wdt.c
+@@ -59,10 +59,13 @@ void wdt_reboot(void)
+ }
+ 
+ /*
+- * A12Z bring-up: arm the primary watchdog as a self-recovery fallback. The
+- * kernel DT has no watchdog node, so Linux never touches it and the SoC
+- * resets <seconds> after this, unless /init fires it earlier on purpose.
+- * 24 MHz, so at most ~178 s fit in the 32-bit alarm.
++ * A12Z bring-up (only built with A12Z_WDT_FALLBACK_S): arm the primary
++ * watchdog as a self-recovery fallback, so the SoC resets <seconds> after
++ * this unless something stops or pets it. Note that the J417 kernel DT does
++ * have a watchdog node: Linux's apple_wdt sees the running watchdog and
++ * keeps it alive, which defeats this fallback once the kernel is up.
++ * 24 MHz, so at most ~178 s fit in the 32-bit alarm. If the count is high,
++ * the alarm is clamped to 0xffffffff and fires earlier than requested.
+  */
+ void wdt_arm(u32 seconds)
+ {
+@@ -70,9 +73,11 @@ void wdt_arm(u32 seconds)
+         return;
+ 
+     /*
+-     * On T8027 writing COUNT=0 does not stick (RUN457/458: an absolute alarm
+-     * fired at once, the free-running count was already past it), so the
+-     * alarm is set relative to the count as read back.
++     * To be verified on T8027: in early bring-up an absolute alarm fired at
++     * once, which was read as "writing COUNT=0 does not take effect" (the
++     * Linux apple_wdt driver assumes the opposite). Until that is settled
++     * the alarm is set relative to the count as read back, which is correct
++     * either way.
+      */
+     write32(wdt_base + WDT_CTL, 0);
+     write32(wdt_base + WDT_COUNT, 0);

@@ -1,0 +1,243 @@
+#!/bin/busybox sh
+# A12Z bring-up /init: prove that userspace runs from the ramdisk.
+#
+# Console: a CDC-ACM gadget on the dwc2 usb-device with a shell on
+# /dev/ttyGS0. The host stops the watchdog countdown with `touch /tmp/stay`.
+# Fallback channels: the framebuffer console and a deliberate reboot:
+# with a12z_reboot=<s> on the command line init fires the hardware
+# watchdog after <s> seconds, and the host sees iPadOS (05ac:12ab) come back.
+# The kernel runs with panic=0, so a panic or hang never reboots by itself:
+# a timely 12ab is only possible if this script ran.
+/bin/busybox mkdir -p /bin /sbin /usr/bin /usr/sbin /proc /sys /dev /tmp /run
+/bin/busybox --install -s
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev 2>/dev/null
+mkdir -p /dev/pts && mount -t devpts devpts /dev/pts
+mount -t tmpfs tmp /tmp
+
+delay=0
+for a in $(cat /proc/cmdline); do
+	case "$a" in a12z_reboot=*) delay=${a#a12z_reboot=} ;; esac
+done
+
+mk_gadget() {
+	# $1 name, $2 product id, $3 UDC
+	g=/sys/kernel/config/usb_gadget/$1
+	mkdir -p $g || return 1
+	echo 0x1d6b > $g/idVendor
+	echo $2 > $g/idProduct
+	echo 0x0200 > $g/bcdUSB
+	echo 0xEF > $g/bDeviceClass
+	echo 0x02 > $g/bDeviceSubClass
+	echo 0x01 > $g/bDeviceProtocol
+	mkdir -p $g/strings/0x409
+	echo "a12z-$1" > $g/strings/0x409/serialnumber
+	echo "Linux" > $g/strings/0x409/manufacturer
+	echo "A12Z iPad Pro console ($1 $3)" > $g/strings/0x409/product
+	mkdir -p $g/configs/c.1/strings/0x409
+	echo "ACM" > $g/configs/c.1/strings/0x409/configuration
+	echo 250 > $g/configs/c.1/MaxPower
+	mkdir -p $g/functions/acm.$1
+	ln -s $g/functions/acm.$1 $g/configs/c.1/ 2>/dev/null
+	# An empty, read-only, removable LUN. Nothing is exported until
+	# the host sets lun.0/file by hand (e.g. /dev/nvme0n1), and ro stays 1.
+	if mkdir -p $g/functions/mass_storage.$1 2>/dev/null; then
+		echo 1 > $g/functions/mass_storage.$1/lun.0/removable
+		echo 1 > $g/functions/mass_storage.$1/lun.0/ro
+		echo 0 > $g/functions/mass_storage.$1/stall
+		ln -s $g/functions/mass_storage.$1 $g/configs/c.1/ 2>/dev/null
+	fi
+	if echo "$3" > $g/UDC; then
+		echo "A12Z: gadget $1 bound to $3"
+	else
+		# fallback: ACM only, so the console survives a composite bind failure
+		rm -f $g/configs/c.1/mass_storage.$1
+		echo "$3" > $g/UDC && echo "A12Z: gadget $1 bound to $3 (ACM only)"
+	fi
+}
+
+usb_gadget() {
+	mount -t configfs none /sys/kernel/config 2>/dev/null
+	echo "A12Z: UDCs: $(ls /sys/class/udc 2>/dev/null | tr '\n' ' ')"
+	n=0
+	for udc in $(ls /sys/class/udc 2>/dev/null); do
+		case "$udc" in
+		*usbdev*) mk_gadget dwc2 0x0104 "$udc" && n=$((n+1)) ;;
+		*) mk_gadget dwc3 0x0105 "$udc" && n=$((n+1)) ;;
+		esac
+	done
+	[ $n -gt 0 ]
+}
+
+usb_status() {
+	for u in /sys/class/udc/*; do
+		[ -e "$u" ] && echo "udc $(basename $u): state=$(cat $u/state 2>/dev/null) speed=$(cat $u/current_speed 2>/dev/null)"
+	done
+	dmesg | grep -iE "dwc|dart|ausb|phy|udc|gadget|usb|iommu" | tail -n 16
+}
+
+console_shell() {
+	# $1 tty
+	while true; do
+		if [ -e /dev/$1 ]; then
+			setsid sh -c "exec /bin/sh -i </dev/$1 >/dev/$1 2>&1"
+		fi
+		sleep 2
+	done
+}
+
+usb_regs() {
+	# after dmesg, so a photo has the log even if a read faults
+	echo "complex ctl $(devmem 0x25d000000 32) remap $(devmem 0x25d000048 32)"
+	echo "phy ctl $(devmem 0x25d000060 32) sig $(devmem 0x25d000064 32) cfg0 $(devmem 0x25d000068 32) cfg1 $(devmem 0x25d00006c 32)"
+	echo "dwc2 gsnpsid $(devmem 0x25d100040 32) gintsts $(devmem 0x25d100014 32) dctl $(devmem 0x25d100804 32) dsts $(devmem 0x25d100808 32)"
+	echo "dwc2 gahbcfg $(devmem 0x25d100008 32) gintmsk $(devmem 0x25d100018 32) grxfsiz $(devmem 0x25d100024 32) dcfg $(devmem 0x25d100800 32)"
+	echo "dwc2 doepctl0 $(devmem 0x25d100b00 32) doeptsiz0 $(devmem 0x25d100b10 32) diepctl0 $(devmem 0x25d100900 32) dieptsiz0 $(devmem 0x25d100910 32)"
+	echo "dwc3 gsnpsid $(devmem 0x25d01c120 32) dsts $(devmem 0x25d01c70c 32) dctl $(devmem 0x25d01c704 32)"
+}
+
+banner() {
+	echo
+	echo "################################################################"
+	echo "#  Linux userspace on A12Z (T8027) - iPad8,9 J417AP             #"
+	echo "#  initramfs /init PID $$ is running                            #"
+	echo "################################################################"
+	uname -a
+	echo "uptime: $(cat /proc/uptime)"
+	grep -c ^processor /proc/cpuinfo | sed 's/^/online cpus: /'
+	grep -E 'MemTotal|MemFree' /proc/meminfo
+	echo "cmdline: $(cat /proc/cmdline)"
+	echo "cpus online: $(cat /sys/devices/system/cpu/online 2>/dev/null)"
+	dmesg | grep -iE "smp:|secondary|CPU[0-9]+:|spin|boot cpu|mpidr|cpu features" | tail -n 12
+	echo
+}
+
+banner
+dmesg | tail -n 8
+echo
+usb_gadget || echo "A12Z: no UDC, USB gadget not up"
+# NVMe: report only, never mount or write from here
+nvme_status() {
+	echo "A12Z: nvme: $(ls /dev/nvme* 2>/dev/null | tr '\n' ' ')"
+	cat /proc/partitions
+	dmesg | grep -iE "nvme|ans|sart|rtkit|mbox" | tail -n 20
+}
+# The P cluster is no longer capped at 2136 MHz: the CPU thermal zones
+# throttle at 85 C, 8 threads at 2376 MHz reach 61 C after 90 s, and the top
+# clock is worth 35-40 % single-thread speed.
+for p in /sys/devices/system/cpu/cpufreq/policy*; do
+	[ -e $p ] || continue
+	echo "A12Z: $(basename $p) cpus $(cat $p/related_cpus) gov $(cat $p/scaling_governor) cur $(cat $p/scaling_cur_freq) max $(cat $p/scaling_max_freq)"
+done
+console_shell ttyGS0 &
+CS0=$!
+console_shell ttyGS1 &
+CS1=$!
+sleep 3
+usb_status
+nvme_status
+grep -E "dwc|usb|25d" /proc/interrupts
+usb_regs
+echo
+
+# Debian root in a12z-root.img (APFS volume "Linux"), mapped with dm-linear
+# over the physical extents macOS reported. a12z-dmlinear refuses the map
+# unless the extent list's store size and ext4 identity check out. Off with
+# a12z_root=0 or `touch /tmp/noroot` on the ACM console within 10 s.
+# On any failure the initramfs stays up as before.
+switch_to_root() {
+	ext=/etc/a12z-root.extents
+	[ -f $ext ] || { echo "A12Z: no $ext, staying in initramfs"; return 1; }
+	for a in $(cat /proc/cmdline); do
+		case "$a" in a12z_root=0) echo "A12Z: a12z_root=0"; return 1 ;; esac
+	done
+	i=10
+	while [ $i -gt 0 ]; do
+		[ -e /tmp/noroot ] && { echo "A12Z: /tmp/noroot, staying in initramfs"; return 1; }
+		echo "A12Z: switching to the Debian root in $i s (touch /tmp/noroot to stop)"
+		sleep 2
+		i=$((i - 2))
+	done
+	for i in 1 2 3 4 5 6 7 8 9 10; do [ -b /dev/nvme0n1 ] && break; sleep 1; done
+	# candidate offsets of the macOS physical store: whole disk, then each
+	# partition as start:size in bytes (sysfs counts 512-byte sectors)
+	bases=0
+	for d in /sys/block/nvme0n1/nvme0n1p*; do
+		[ -e $d/start ] && [ -e $d/size ] &&
+			bases="$bases $(( $(cat $d/start) * 512 )):$(( $(cat $d/size) * 512 ))"
+	done
+	echo "A12Z: dm-linear bases: $bases"
+	a12z-dmlinear a12z-root /dev/nvme0n1 $ext $bases || { echo "A12Z: dm-linear failed"; return 1; }
+	dm=$(ls -d /sys/block/dm-* 2>/dev/null | head -n 1)
+	dev=/dev/$(basename "$dm")
+	for i in 1 2 3 4 5; do [ -b $dev ] && break; sleep 1; done
+	echo "A12Z: root device $dev $(cat $dm/size 2>/dev/null) sectors"
+	mkdir -p /newroot
+	mount -t ext4 -o rw,noatime $dev /newroot || { echo "A12Z: mount $dev failed"; return 1; }
+	if [ ! -x /newroot/sbin/init ] && [ ! -L /newroot/sbin/init ]; then
+		echo "A12Z: no /sbin/init in the root"; umount /newroot; return 1
+	fi
+	echo "A12Z: root ok: $(cat /newroot/etc/debian_version 2>/dev/null) $(df -h /newroot | tail -n 1)"
+	# hand the ACM console to serial-getty: stop the initramfs shells
+	kill $CS0 $CS1 2>/dev/null
+	pkill -f "exec /bin/sh -i" 2>/dev/null
+	umount /tmp 2>/dev/null
+	for m in /dev /proc /sys; do
+		mkdir -p /newroot$m
+		mount --move $m /newroot$m
+	done
+	echo "A12Z: switch_root to systemd" > /newroot/dev/kmsg
+	exec switch_root /newroot /sbin/init
+}
+switch_to_root
+
+if [ "$delay" -gt 0 ] 2>/dev/null; then
+	i=$delay
+	while [ $i -gt 0 ]; do
+		if [ -e /tmp/stay ]; then
+			echo "A12Z: /tmp/stay found, watchdog reboot cancelled"
+			break
+		fi
+		echo "A12Z: rebooting via watchdog in $i s; $(cat /sys/class/udc/*/state 2>/dev/null)"
+		sleep 5
+		i=$((i - 5))
+	done
+	[ -e /tmp/stay ] && i=-1
+	if [ $i -eq 0 ]; then
+	echo "A12Z: reboot now (watchdog via devmem)"
+	sync
+	# Fire the primary WDT (0x23d2b0000, WD1) directly, independent of the
+	# apple_wdt driver: reset enable with an alarm 0x100000 ticks ahead.
+	# Whether writing COUNT=0 takes effect on T8027 is to be verified, so
+	# the alarm is set relative to the running count, which works either way.
+	devmem 0x23d2b001c 32 0
+	now=$(devmem 0x23d2b0010 32)
+	alarm=$(( (now + 0x100000) & 0xffffffff ))
+	echo "A12Z: wdt count $now alarm $alarm"
+	devmem 0x23d2b0014 32 $alarm
+	devmem 0x23d2b001c 32 4
+	sleep 2
+	reboot -f
+	fi
+fi
+
+# no reboot requested: there is no input device yet, keep the banner fresh
+# keep a compact, current USB diagnosis on screen for a photo
+while true; do
+	sleep 30
+	printf '\033[2J\033[H'
+	echo "A12Z USB diag  $(uname -r)  uptime $(cut -d' ' -f1 /proc/uptime)  cpus $(cat /sys/devices/system/cpu/online)"
+	echo "UDCs: $(ls /sys/class/udc 2>/dev/null | tr '\n' ' ')  gadgets: $(ls /sys/kernel/config/usb_gadget 2>/dev/null | tr '\n' ' ')"
+	for u in /sys/class/udc/*; do
+		[ -e "$u" ] && echo "udc $(basename $u): state=$(cat $u/state 2>/dev/null) speed=$(cat $u/current_speed 2>/dev/null)"
+	done
+	echo "--- dmesg (usb/phy/dart/dwc)"
+	dmesg | grep -iE "dwc|dart|ausb|phy|udc|gadget|usb|iommu|25d0|25d1|serror|unhandled|probe" | tail -n 34
+	echo "--- irq"
+	grep -E "dwc|usb|25d|dart" /proc/interrupts
+	echo "--- regs"
+	usb_regs
+done

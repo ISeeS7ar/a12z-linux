@@ -1,0 +1,593 @@
+diff --git a/rust/src/chainload.rs b/rust/src/chainload.rs
+index fb420ec..e945dcf 100644
+--- a/rust/src/chainload.rs
++++ b/rust/src/chainload.rs
+@@ -5,6 +5,7 @@ use crate::c_size_t;
+ use crate::gpt;
+ use crate::println;
+ use crate::storage;
++use alloc::string::String;
+ use alloc::vec::Vec;
+ use core::ffi::{c_char, c_int, c_void, CStr};
+ use fatfs::{FileSystem, FsOptions, Read, Seek, SeekFrom};
+@@ -31,7 +32,51 @@ impl From<gpt::Error<storage::Error>> for Error {
+     }
+ }
+ 
+-fn load_image(spec: &str) -> Result<Vec<u8>, Error> {
++extern "C" {
++    fn chainload_buttons() -> u32;
++    fn chainload_menu_clear();
++    fn chainload_menu_line(row: u32, text: *const u8, len: usize, selected: bool);
++    fn udelay(d: u32);
++}
++
++const BTN_UP: u32 = 1 << 0;
++const BTN_DOWN: u32 = 1 << 1;
++const BTN_SIDE: u32 = 1 << 2;
++
++fn wait_buttons(pressed: bool) -> u32 {
++    loop {
++        let b = unsafe { chainload_buttons() };
++        if (b != 0) == pressed {
++            return b;
++        }
++        unsafe { udelay(20000) };
++    }
++}
++
++fn menu(names: &[String]) -> usize {
++    let mut sel = 0;
++    unsafe { chainload_menu_clear() };
++    loop {
++        for (i, name) in names.iter().enumerate() {
++            unsafe { chainload_menu_line(i as u32, name.as_ptr(), name.len(), i == sel) };
++        }
++
++        wait_buttons(false);
++        let b = wait_buttons(true);
++        if b & BTN_SIDE != 0 {
++            unsafe { chainload_menu_clear() };
++            return sel;
++        }
++        if b & BTN_UP != 0 && sel > 0 {
++            sel -= 1;
++        }
++        if b & BTN_DOWN != 0 && sel + 1 < names.len() {
++            sel += 1;
++        }
++    }
++}
++
++fn load_image(spec: &str, show_menu: bool) -> Result<Vec<u8>, Error> {
+     println!("Chainloading {}", spec);
+ 
+     let mut args = spec.split(';');
+@@ -58,6 +103,30 @@ fn load_image(spec: &str) -> Result<Vec<u8>, Error> {
+     let opts = FsOptions::new().update_accessed_date(false);
+ 
+     let fs = FileSystem::new(storage, opts)?;
++
++    // "*" boots the newest .bin in the root, or the one picked in the menu.
++    // Ties, as when the phone's clock was never set, go to the later name.
++    let mut names = Vec::new();
++    if path == "*" {
++        let mut bins = Vec::new();
++        for e in fs.root_dir().iter() {
++            let e = e?;
++            let name = e.file_name();
++            if e.is_file() && name.to_ascii_lowercase().ends_with(".bin") {
++                let m = e.modified();
++                let t = (m.date.year, m.date.month, m.date.day, m.time.hour, m.time.min, m.time.sec);
++                bins.push((t, name));
++            }
++        }
++        bins.sort();
++        names = bins.into_iter().rev().map(|(_, name)| name).collect();
++    } else {
++        names.push(String::from(path));
++    }
++
++    let pick = if show_menu && !names.is_empty() { menu(&names) } else { 0 };
++    let path = names.get(pick).ok_or(Error::BadArgs)?;
++    println!("Booting {}", path);
+     let mut file = fs.root_dir().open_file(path)?;
+ 
+     let size = file.seek(SeekFrom::End(0))? as usize;
+@@ -79,12 +148,13 @@ fn load_image(spec: &str) -> Result<Vec<u8>, Error> {
+ #[no_mangle]
+ pub unsafe extern "C" fn rust_load_image(
+     raw_spec: *const c_char,
++    show_menu: bool,
+     image: *mut *mut c_void,
+     size: *mut c_size_t,
+ ) -> c_int {
+     let spec = unsafe { CStr::from_ptr(raw_spec).to_str().unwrap() };
+ 
+-    match load_image(spec) {
++    match load_image(spec, show_menu) {
+         Ok(buf) => {
+             unsafe {
+                 *size = buf.len();
+diff --git a/src/asc.c b/src/asc.c
+index d9e25b4..88cb0a6 100644
+--- a/src/asc.c
++++ b/src/asc.c
+@@ -206,6 +206,11 @@ asc_dev_t *asc_init(const char *path)
+             printf("asc: Error getting T8015 ANS2 %s CPU base address.\n", path);
+             return NULL;
+         }
++    } else if (adt_is_compatible(adt, node, "iop,ascwrap-v2")) {
++        // A12: T8015 style mailbox, CPU control as in v4
++        asc->cpu_base = base;
++        asc->base = base + 0x8000;
++        asc->ops = &t8015_ans2_ops;
+     } else if (adt_is_compatible(adt, node, "iop,ascwrap-v4") ||
+                adt_is_compatible(adt, node, "iop-sep,ascwrap-v4")) {
+         asc->cpu_base = base;
+diff --git a/src/chainload.c b/src/chainload.c
+index 1dd7c68..1c82131 100644
+--- a/src/chainload.c
++++ b/src/chainload.c
+@@ -6,14 +6,49 @@
+ #include "adt.h"
+ #include "malloc.h"
+ #include "memory.h"
++#include "fb.h"
+ #include "nvme.h"
++#include "smc.h"
++#include "soc.h"
+ #include "string.h"
+ #include "types.h"
+ #include "utils.h"
+ #include "xnuboot.h"
+ 
+ #ifdef CHAINLOADING
+-int rust_load_image(const char *spec, void **image, size_t *size);
++int rust_load_image(const char *spec, bool menu, void **image, size_t *size);
++
++static smc_dev_t *chainload_smc;
++
++// For the boot menu: bit 0 volume up, bit 1 volume down, bit 2 side button
++u32 chainload_buttons(void)
++{
++    static const u32 keys[] = {0x62565550, 0x6256444e, 0x62484c44}; // bVUP bVDN bHLD
++    u32 ret = 0;
++
++    for (int i = 0; chainload_smc && i < 3; i++) {
++        u8 v = 0;
++        if (!smc_read(chainload_smc, keys[i], &v, 1) && v)
++            ret |= BIT(i);
++    }
++    return ret;
++}
++
++// Boot menu rows, 96 pixels each, drawn over a cleared screen
++#define MENU_SCALE 3
++#define MENU_ROW   (32 * MENU_SCALE)
++
++void chainload_menu_clear(void)
++{
++    fb_clear((rgb_t){0});
++    fb_text(MENU_ROW / 2, MENU_ROW, "germin8", 7, MENU_SCALE, false);
++    fb_text(MENU_ROW / 2, MENU_ROW * 2 + MENU_ROW / 2, "Volume moves, side boots", 24, 2, false);
++}
++
++void chainload_menu_line(u32 row, const char *text, size_t len, bool selected)
++{
++    fb_text(MENU_ROW / 2, MENU_ROW * (4 + row), text, len, MENU_SCALE, selected);
++}
+ #endif
+ 
+ extern u8 _chainload_stub_start[];
+@@ -47,6 +82,10 @@ int chainload_image(void *image, size_t size, char **vars, size_t var_cnt)
+         printf("chainload: Failed to find SEPFW\n");
+         return -1;
+     }
++    // A12 restore boots reserve 149MB here, more than the heap, and Linux
++    // does not use the SEP
++    if (chip_id == T8020)
++        sepfw[1] = 0;
+ 
+     image_size += sepfw[1];
+     image_size = ALIGN_UP(image_size, SZ_16K);
+@@ -120,13 +159,21 @@ int chainload_load(const char *spec, char **vars, size_t var_cnt)
+     size_t size;
+     int ret;
+ 
+-    if (!nvme_init()) {
+-        printf("chainload: NVME init failed\n");
++    // main_storage_read() only works after main_storage_init()
++    if (!main_storage_init()) {
++        printf("chainload: storage init failed\n");
+         return -1;
+     }
+ 
+-    ret = rust_load_image(spec, &image, &size);
+-    nvme_shutdown();
++    // Holding volume down at boot opens the menu
++    chainload_smc = smc_init();
++    bool menu = chainload_buttons() & BIT(1);
++
++    ret = rust_load_image(spec, menu, &image, &size);
++    if (chainload_smc)
++        smc_shutdown(chainload_smc);
++    chainload_smc = NULL;
++    main_storage_shutdown();
+     if (ret < 0)
+         return ret;
+ 
+diff --git a/src/fb.c b/src/fb.c
+index fc5c389..56e6050 100644
+--- a/src/fb.c
++++ b/src/fb.c
+@@ -217,6 +217,28 @@ void fb_clear(rgb_t color)
+     fb_update();
+ }
+ 
++// Large text without the console, for the boot menu: the retina font, scaled
++void fb_text(u32 x, u32 y, const char *s, size_t len, u32 scale, bool invert)
++{
++    if (!console.initialized)
++        return;
++
++    for (size_t n = 0; n < len && x + 16 * scale <= fb.width; n++, x += 16 * scale) {
++        u8 c = s[n] < 0x20 || s[n] > 0x7e ? '?' : s[n];
++        const u8 *glyph = _binary_build_font_retina_bin_start + (c - 0x20) * 16 * 32;
++
++        for (u32 i = 0; i < 32 * scale; i++) {
++            for (u32 j = 0; j < 16 * scale; j++) {
++                u8 v = glyph[(i / scale) * 16 + j / scale];
++                if (invert)
++                    v = ~v;
++                fb_set_pixel(x + j, y + i, (rgb_t){.r = v, .g = v, .b = v});
++            }
++        }
++    }
++    fb_update();
++}
++
+ void fb_blit_image(u32 x, u32 y, const struct image *img)
+ {
+     if (!console.initialized)
+diff --git a/src/fb.h b/src/fb.h
+index 08f52f4..d250f7a 100644
+--- a/src/fb.h
++++ b/src/fb.h
+@@ -45,6 +45,7 @@ void fb_blit(u32 x, u32 y, u32 w, u32 h, void *data, u32 stride, pix_fmt_t forma
+ void fb_unblit(u32 x, u32 y, u32 w, u32 h, void *data, u32 stride);
+ void fb_fill(u32 x, u32 y, u32 w, u32 h, rgb_t color);
+ void fb_clear(rgb_t color);
++void fb_text(u32 x, u32 y, const char *s, size_t len, u32 scale, bool invert);
+ void fb_clear_direct(void);
+ 
+ void fb_display_logo(void);
+diff --git a/src/nvme.c b/src/nvme.c
+index e6e3aa0..c6701b9 100644
+--- a/src/nvme.c
++++ b/src/nvme.c
+@@ -3,10 +3,12 @@
+ #include "adt.h"
+ #include "assert.h"
+ #include "malloc.h"
++#include "memory.h"
+ #include "nvme.h"
+ #include "pmgr.h"
+ #include "rtkit.h"
+ #include "sart.h"
++#include "soc.h"
+ #include "string.h"
+ #include "utils.h"
+ 
+@@ -62,6 +64,8 @@
+ #define NVME_ADMIN_CMD_CREATE_SQ 0x01
+ #define NVME_ADMIN_CMD_DELETE_CQ 0x04
+ #define NVME_ADMIN_CMD_CREATE_CQ 0x05
++#define NVME_ADMIN_CMD_SET_FEATURES 0x09
++#define NVME_FEAT_NUM_QUEUES     0x07
+ #define NVME_QUEUE_CONTIGUOUS    BIT(0)
+ 
+ #define NVME_CMD_FLUSH 0x00
+@@ -73,6 +77,8 @@
+ 
+ #define NVME_IOSQES_128 128
+ 
++#define NVMMU_TCBS 64
++
+ struct nvme_command {
+     u8 opcode;
+     u8 flags;
+@@ -131,6 +137,7 @@ static_assert(sizeof(struct apple_nvmmu_tcb) == 128, "invalid apple_nvmmu_tcb si
+ 
+ static enum {
+     NVME_T8015 = 2,
++    NVME_T8020 = 3, // NVMMU, but an ordinary SQ ring
+     NVME_T8103 = 4,
+     NVME_T8132 = 5,
+ } nvme_type;
+@@ -151,7 +158,7 @@ static struct nvme_queue adminq, ioq;
+ static bool alloc_queue(struct nvme_queue *q, bool adminq)
+ {
+     size_t cmdq_size;
+-    if (adminq || nvme_type >= NVME_T8103)
++    if (adminq || nvme_type >= NVME_T8020)
+         cmdq_size = nvme_queue_size * sizeof(*q->cmds);
+     else
+         cmdq_size = nvme_queue_size * NVME_IOSQES_128;
+@@ -166,16 +173,20 @@ static bool alloc_queue(struct nvme_queue *q, bool adminq)
+     if (!q->cqes)
+         goto free_cmds;
+ 
+-    if (nvme_type >= NVME_T8103) {
+-        q->tcbs = memalign(SZ_16K, nvme_queue_size * sizeof(*q->tcbs));
++    if (nvme_type >= NVME_T8020) {
++        q->tcbs = memalign(SZ_16K, NVMMU_TCBS * sizeof(*q->tcbs));
+         if (!q->tcbs)
+             goto free_cqes;
+ 
+-        memset(q->tcbs, 0, nvme_queue_size * sizeof(*q->tcbs));
++        memset(q->tcbs, 0, NVMMU_TCBS * sizeof(*q->tcbs));
++        dc_civac_range(q->tcbs, NVMMU_TCBS * sizeof(*q->tcbs));
+     }
+ 
+     memset(q->cmds, 0, cmdq_size);
+     memset(q->cqes, 0, nvme_queue_size * sizeof(*q->cqes));
++    // T8020's ANS is not coherent
++    dc_civac_range(q->cmds, cmdq_size);
++    dc_civac_range(q->cqes, nvme_queue_size * sizeof(*q->cqes));
+     q->cq_head = 0;
+     q->cq_phase = 1;
+     q->adminq = adminq;
+@@ -195,6 +206,19 @@ static void free_queue(struct nvme_queue *q)
+     free(q->cqes);
+ }
+ 
++// T8020: SART is the only thing between ANS and memory, and wants 4K units
++static bool nvme_sart_allow(void *p, size_t sz)
++{
++    return sart_add_allowed_region(nvme_sart, p, ALIGN_UP(sz, SZ_4K));
++}
++
++static bool nvme_sart_allow_queue(struct nvme_queue *q)
++{
++    return nvme_sart_allow(q->cmds, nvme_queue_size * sizeof(*q->cmds)) &&
++           nvme_sart_allow(q->cqes, nvme_queue_size * sizeof(*q->cqes)) &&
++           nvme_sart_allow(q->tcbs, NVMMU_TCBS * sizeof(*q->tcbs));
++}
++
+ static void nvme_poll_syslog(void)
+ {
+     struct rtkit_message msg;
+@@ -235,8 +259,21 @@ static bool nvme_ctrl_shutdown(void)
+     return FIELD_GET(NVME_CSTS_SHST, read32(nvme_base + NVME_CSTS)) == NVME_CSTS_SHST_DONE;
+ }
+ 
++static void nvme_fill_tcb(struct apple_nvmmu_tcb *tcb, struct nvme_command *cmd)
++{
++    memset(tcb, 0, sizeof(*tcb));
++    if (cmd->prp1)
++        tcb->dma_flags = cmd->opcode & 1 ? NVMMU_TCB_DMA_TO_DEVICE : NVMMU_TCB_DMA_FROM_DEVICE;
++    tcb->slot_id = cmd->tag;
++    tcb->len = cmd->cdw12;
++    tcb->prp1 = cmd->prp1;
++    tcb->prp2 = cmd->prp2;
++    dc_cvac_range(tcb, sizeof(*tcb));
++}
++
+ /*
+- * Submit command using non-standard 128-byte IOSQEs
++ * Submit command using non-standard 128-byte IOSQEs, or on T8020 64-byte ones
++ * with an NVMMU TCB per ring slot
+  * Returns: Expected tag in CQ
+  */
+ static u8 nvme_submit_command_t8015(struct nvme_queue *q, struct nvme_command *cmd)
+@@ -244,7 +281,7 @@ static u8 nvme_submit_command_t8015(struct nvme_queue *q, struct nvme_command *c
+     u8 tag = q->sq_tail;
+     struct nvme_command *queue_cmd;
+ 
+-    if (q->adminq)
++    if (q->adminq || nvme_type == NVME_T8020)
+         queue_cmd = &q->cmds[tag];
+     else
+         queue_cmd = (void *)q->cmds + (tag * NVME_IOSQES_128);
+@@ -252,6 +289,10 @@ static u8 nvme_submit_command_t8015(struct nvme_queue *q, struct nvme_command *c
+     memcpy(queue_cmd, cmd, sizeof(*cmd));
+ 
+     queue_cmd->tag = ++(q->sq_tail);
++    dc_cvac_range(queue_cmd, sizeof(*queue_cmd));
++    // the NVMMU finds the TCB by ring slot, not by tag
++    if (nvme_type == NVME_T8020)
++        nvme_fill_tcb(&q->tcbs[tag], queue_cmd);
+     if (q->sq_tail == nvme_queue_size)
+         q->sq_tail = 0;
+ 
+@@ -281,19 +322,7 @@ static u8 nvme_submit_command_t8103(struct nvme_queue *q, struct nvme_command *c
+ 
+     tcb = &q->tcbs[tag];
+     queue_cmd->tag = tag;
+-
+-    memset(tcb, 0, sizeof(*tcb));
+-    tcb->opcode = 0;
+-    if (!queue_cmd->prp1)
+-        tcb->dma_flags = 0;
+-    else if (queue_cmd->opcode & 1)
+-        tcb->dma_flags = NVMMU_TCB_DMA_TO_DEVICE;
+-    else
+-        tcb->dma_flags = NVMMU_TCB_DMA_FROM_DEVICE;
+-    tcb->slot_id = tag;
+-    tcb->len = queue_cmd->cdw12;
+-    tcb->prp1 = queue_cmd->prp1;
+-    tcb->prp2 = queue_cmd->prp2;
++    nvme_fill_tcb(tcb, queue_cmd);
+ 
+     /* make sure ANS3 can see the command and tcb before triggering it */
+     dma_wmb();
+@@ -326,6 +355,7 @@ static bool nvme_exec_command(struct nvme_queue *q, struct nvme_command *cmd, u6
+ 
+         /* we need a DMA read barrier here since the CQ will be updated using DMA */
+         dma_rmb();
++        dc_civac_range(&q->cqes[q->cq_head], sizeof(cqe));
+         memcpy(&cqe, &q->cqes[q->cq_head], sizeof(cqe));
+         if ((cqe.status & 1) != q->cq_phase)
+             continue;
+@@ -338,7 +368,7 @@ static bool nvme_exec_command(struct nvme_queue *q, struct nvme_command *cmd, u6
+             printf("nvme: invalid tag in CQ: expected %d but got %d\n", cq_tag, cqe.tag);
+         }
+ 
+-        if (nvme_type >= NVME_T8103) {
++        if (nvme_type >= NVME_T8020) {
+             write32(nvmmu_base + NVMMU_TCB_INVAL, cqe.tag);
+             if (read32(nvmmu_base + NVMMU_TCB_STAT))
+                 printf("nvme: NVMMU invalidation for tag %d failed\n", cqe.tag);
+@@ -389,6 +419,9 @@ bool nvme_init(void)
+     if (adt_is_compatible(adt, node, "iop-ans2,t8015"))
+         // A11 has NVMe with normal submission queues and 16 tags.
+         nvme_type = NVME_T8015;
++    else if (chip_id == T8020)
++        // A12 adds the NVMMU, still with normal submission queues.
++        nvme_type = NVME_T8020;
+     else if (adt_get_property(adt, node, "nvme-secure-bar"))
+         // M4+ generations have the nvme-secure-bar property and 10+ regs.
+         // They use reg[3] for NVMMU registers and reg[9] for NVMe registers,
+@@ -446,6 +479,18 @@ bool nvme_init(void)
+     if (!nvme_rtkit)
+         goto out_sart;
+ 
++    if (nvme_type == NVME_T8020) {
++        if (!nvme_sart_allow_queue(&adminq) || !nvme_sart_allow_queue(&ioq))
++            goto out_rtkit;
++
++        // iBoot leaves its own admin queue programmed, and the firmware
++        // fetches from it as soon as it boots, before the setup below.
++        write32(nvme_base + NVME_CC, 0);
++        write32(nvme_base + NVME_AQA, ((nvme_queue_size - 1) << 16) | (nvme_queue_size - 1));
++        write64_lo_hi(nvme_base + NVME_ASQ, (u64)adminq.cmds);
++        write64_lo_hi(nvme_base + NVME_ACQ, (u64)adminq.cqes);
++    }
++
+     if (!rtkit_boot(nvme_rtkit))
+         goto out_rtkit;
+ 
+@@ -462,6 +507,11 @@ bool nvme_init(void)
+         write32(nvmmu_base + NVMMU_NUM, nvme_queue_size - 1);
+         write64_lo_hi(nvmmu_base + NVMMU_ASQ_BASE, (u64)adminq.tcbs);
+         write64_lo_hi(nvmmu_base + NVMMU_IOSQ_BASE, (u64)ioq.tcbs);
++    } else if (nvme_type == NVME_T8020) {
++        write32(nvme_base + NVME_MAX_PEND_CMDS_CTRL, (nvme_queue_size << 16) | nvme_queue_size);
++        write32(nvmmu_base + NVMMU_NUM, NVMMU_TCBS - 1);
++        write64_lo_hi(nvmmu_base + NVMMU_ASQ_BASE, (u64)adminq.tcbs);
++        write64_lo_hi(nvmmu_base + NVMMU_IOSQ_BASE, (u64)ioq.tcbs);
+     }
+ 
+     /* setup admin queue */
+@@ -480,6 +530,17 @@ bool nvme_init(void)
+     /* setup IO queue */
+     struct nvme_command cmd;
+ 
++    if (nvme_type == NVME_T8020) {
++        // T8020 rejects Create IO CQ until the queue count is set
++        memset(&cmd, 0, sizeof(cmd));
++        cmd.opcode = NVME_ADMIN_CMD_SET_FEATURES;
++        cmd.cdw10 = NVME_FEAT_NUM_QUEUES;
++        if (!nvme_exec_command(&adminq, &cmd, NULL)) {
++            printf("nvme: set queue count command failed\n");
++            goto out_disable_ctrl;
++        }
++    }
++
+     memset(&cmd, 0, sizeof(cmd));
+     cmd.opcode = NVME_ADMIN_CMD_CREATE_CQ;
+     cmd.prp1 = (u64)ioq.cqes;
+@@ -490,6 +551,9 @@ bool nvme_init(void)
+         printf("nvme: create cq command failed\n");
+         goto out_disable_ctrl;
+     }
++    // ANS2 wants each IO queue base in MMIO too, right after its command
++    if (nvme_type == NVME_T8020)
++        write64_lo_hi(nvme_base + NVME_IOQ_CQES, (u64)ioq.cqes);
+ 
+     memset(&cmd, 0, sizeof(cmd));
+     cmd.opcode = NVME_ADMIN_CMD_CREATE_SQ;
+@@ -502,6 +566,8 @@ bool nvme_init(void)
+         printf("nvme: create sq command failed\n");
+         goto out_delete_cq;
+     }
++    if (nvme_type == NVME_T8020)
++        write64_lo_hi(nvme_base + NVME_IOQ_CMDS, (u64)ioq.cmds);
+ 
+     if (nvme_type == NVME_T8132) {
+         // Extra write required to set up the IO queues on M4+.
+@@ -662,5 +728,14 @@ bool nvme_read(u32 nsid, u64 lba, void *buffer)
+     cmd.cdw11 = lba >> 32;
+     cmd.cdw12 = 0; // #blocks, 0-based -> 1 block a 4096 bytes
+ 
+-    return nvme_exec_command(&ioq, &cmd, NULL);
++    if (nvme_type != NVME_T8020)
++        return nvme_exec_command(&ioq, &cmd, NULL);
++
++    dc_civac_range(buffer, SZ_4K);
++    if (!nvme_sart_allow(buffer, SZ_4K))
++        return false;
++    bool ret = nvme_exec_command(&ioq, &cmd, NULL);
++    sart_remove_allowed_region(nvme_sart, buffer, SZ_4K);
++    dc_ivac_range(buffer, SZ_4K);
++    return ret;
+ }
+diff --git a/src/sart.c b/src/sart.c
+index 3e5e61d..66f76af 100644
+--- a/src/sart.c
++++ b/src/sart.c
+@@ -230,6 +230,12 @@ sart_dev_t *sart_init(const char *adt_path)
+             sart->set_entry = sart0_set_entry;
+             sart->flags_allow = APPLE_SART0_FLAGS_ALLOW;
+             break;
++        case 1:
++            // T8020: v2's layout, but iBoot allows data regions with 0x6f
++            sart->get_entry = sart2_get_entry;
++            sart->set_entry = sart2_set_entry;
++            sart->flags_allow = 0x6f;
++            break;
+         case 2:
+             sart->get_entry = sart2_get_entry;
+             sart->set_entry = sart2_set_entry;
+diff --git a/src/smc.c b/src/smc.c
+index a37708f..cd5ada2 100644
+--- a/src/smc.c
++++ b/src/smc.c
+@@ -189,6 +189,24 @@ out_free:
+     return NULL;
+ }
+ 
++// Keys up to 4 bytes; the value comes back in the reply itself
++int smc_read(smc_dev_t *smc, u32 key, void *buf, size_t size)
++{
++    assert(size <= 4);
++    u8 id = smc->msgid & 0xF;
++    u64 msg = FIELD_PREP(SMC_MSG_TYPE, SMC_READ_KEY);
++    msg |= FIELD_PREP(SMC_WRITE_KEY_SIZE, size);
++    msg |= FIELD_PREP(SMC_WRITE_KEY_KEY, key);
++
++    int ret = smc_cmd(smc, msg);
++    if (ret)
++        return ret;
++
++    u32 value = FIELD_GET(SMC_RESULT_VALUE, smc->ret[id]);
++    memcpy(buf, &value, size);
++    return 0;
++}
++
+ int smc_write_u32(smc_dev_t *smc, u32 key, u32 value)
+ {
+     memcpy(smc->shmem, &value, sizeof(value));
+diff --git a/src/smc.h b/src/smc.h
+index 731d905..9153497 100644
+--- a/src/smc.h
++++ b/src/smc.h
+@@ -10,6 +10,7 @@
+ typedef struct smc_dev smc_dev_t;
+ 
+ int smc_write_u32(smc_dev_t *smc, u32 key, u32 value);
++int smc_read(smc_dev_t *smc, u32 key, void *buf, size_t size);
+ 
+ smc_dev_t *smc_init(void);
+ void smc_power_on(void);

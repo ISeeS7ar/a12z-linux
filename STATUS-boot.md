@@ -1,0 +1,81 @@
+# Status of the rig, firmware and boot part
+
+State: 2026-12-12. Honest account of what in `docs/01-rig-hardware.md`, `docs/02-host-setup.md`,
+`docs/03-firmware.md`, `docs/07-booting.md`, `docs/troubleshooting.md`, `docs/appendix-autodfu-rig.md`,
+`scripts/fetch-firmware.sh`, `scripts/make-ticket.sh` and `scripts/boot/` has actually been run.
+
+**The author has so far always booted through the AutoDFU rig** (USB-PD circuitry, `a12z-autodfu`
+wrapper firmware, re-flashing per attempt). The primary documented flow - plain RP2350 board, DFU entered
+by hand, `scripts/boot/boot.sh` - is **derived, not yet run by the author in this exact form**.
+
+Legend:
+- **tested** - scripted and identical in logic to the author's working flow (paths parameterised only)
+- **cleaned, not run** - scripted, logic taken from the working flow, but this cleaned file was never run
+- **derived, not run** - new script or procedure assembled from the sources, never run by the author
+- **manual** - done by hand
+- **unknown** - not documented by the author
+
+## Steps
+
+| Step | Status | Notes |
+|---|---|---|
+| Waveshare RP2350-USB-A as exploit board | tested | same board in both flows |
+| Plain board, no extra circuitry, USB-A to USB-C cable to the iPad | derived, not run | the author always had the PD/CC/VBUS circuit and a USB-C breakout in between |
+| iPad power from the board's USB-A port | unknown | VBUS source/current of the board's USB-A port not documented; the author's iPad got 5 V through a GPIO10-switched MOSFET |
+| GPIO7/8/10 rig glue on a plain board | derived, not run | always compiled in (`USBLITER8_WRAPPER_VBUS=1` hard-coded); should be harmless with nothing connected |
+| AutoDFU rig hardware (appendix) | tested, partly undocumented | VBUS MOSFET topology/part, 5 V source, LM393 reference network and pull-up, breakout product, cable, how D+/D- reach the USB-A port: not documented; PD_TX transistor documented inconsistently (BC546 vs 2N7000) |
+| Building the passthrough firmware (`usbliter8-t8027`) | tested | cmake command line recorded; byte-identical reproduction of `4413db1b...` not verified (SDK commit at `~/pico-sdk` on the build machine not verified to be 2.2.0) |
+| Flashing it (BOOTSEL button / `picotool load -v -x`) | manual / tested | |
+| Building the AutoDFU wrapper (appendix) | cleaned, not run | the scripts flash a historical image `c404ec91...` that no current build reproduces; today's source never used for a boot |
+| DFU by button sequence | derived, not run | sequence is the generally known one for Face ID iPads, not from the author's logs |
+| Exploit on button-entered DFU | unknown | firmware built for the VDM-DFU memory layout (`T8027_RELAY_DFU_LAYOUT=1`); upstream says button DFU was not tested |
+| Exploit, PWND detection, status device `2e8a:4747` | tested | same firmware and same detection logic (`send-ibss.py` = runner's `wait_pwned`) |
+| iBSS upload by DFU (192-byte chunks, ZLP, requests 8 and 6) | cleaned, not run | `send-ibss.py` copies the runner's `dfu_boot`; standalone script not run |
+| Recovery wait, devicetree / trustcache / kernelcache via irecovery | cleaned, not run | same order, same 45 s recovery wait and mode checks as the runner; differences: shell instead of Python, no 600 s upload timeout, optional iBEC/ramdisk kept |
+| Hold step `hold-gfx-sio.sh` (ticket once, GPU, SIO, kernelcache re-upload) | cleaned, not run | logic identical; personalised IMG4s now written to `PERSONAL_DIR` instead of the images directory; ticket fetch moved into `make-ticket.sh fetch` |
+| `irecovery -c bootx`, ssh/initramfs polling | cleaned, not run | polling identical to the author's reboot script |
+| Retry after a failed exploit (manual flow) | derived, not run | force restart, DFU by hand, restart the board. The author's tested path is a fresh AutoDFU from the hung DFU without force restart (RUN480); leaving a hung DFU by force restart and re-plugging the board was not tested |
+| Re-plug requirements (iPad unplugged from the computer while in DFU, board restarted with the iPad attached) | derived, not run | the order "iPad in DFU, then start the passthrough" matches the tested flow; whether the iPad stays in DFU while unplugged is unknown |
+| AutoDFU runner loop `autodfu/runboot.sh` | cleaned, not run | identical logic to `runboot2.sh` (4 tries, 250 x 2 s polling, kill on `bootx_hold`, HOLDCMD, bootx); uses `PT_UF2` directly instead of copying a capture's `release/` dir |
+| Watchdog reboot `autodfu/a12z-reboot.sh` | cleaned, not run | identical logic to `tools/a12z-reboot.sh`; the `wdtcmd.txt` one-liner is byte-identical |
+| `fetch-firmware.sh` downloads | derived, not run | each `ipsw download` pattern/selector is a recorded one, but the original runs used separate directories and some used `--latest` (= 24B156 at the time); file hashes are the author's copies |
+| `fetch-firmware.sh` conversions | derived, not run | `im4p extract` and badapple patch recorded; `mtfw.py` invocation reconstructed from its usage (output hash matches the author's file); kernel `dec`/`extract` recorded |
+| Wi-Fi / Bluetooth firmware | manual | copied from the iPad's own system volume; renaming script not in the sources |
+| TSS stub (`make-ticket.sh stub`) | cleaned, not run | the Python is the recorded one |
+| Ticket fetch (`idevicerestore -t`) | tested once (RUN495) | needs Apple to sign 24B156; idevicerestore build dependencies not recorded |
+| Boot set assembly (copying iBSS/DT/trustcache into a set) | manual | not scripted by the author; this documentation tells the user to place the 22G100 `iBSS.patched.raw` |
+
+## Sources that disagree, and what was chosen
+
+- **DeviceTree build**: sets up to 550 used 22G100, sets 551+ (current) use 24B156. Chosen: 24B156;
+  22G100 optional (`WITH_22G100_DT=1`).
+- **USB3 PHY kext origin**: `firmware/usb3-sram.py` and the install dossier say iPadOS 18.6.2 (22G100); the
+  recorded commands extracted the kext (SHA-256 `cf796e75...`, the hash `usb3-sram.py` checks) from the
+  24B156 kernelcache (`kernelcache.release.ipad8b`, Darwin 27.2.0). Chosen: 24B156, because the recorded
+  extraction and the hash point there. The text in `usb3-sram.py` should be corrected.
+- **PD_TX transistor**: BC546 + 10k (README, source comment) vs 2N7000 without base resistor (HANDOFF).
+  Both documented; HANDOFF is the later state.
+- **ARM toolchain**: 15.2.Rel1 (author's builds) vs 15.3.rel1 (wrapper README's cask example). Documented
+  15.2.Rel1 as used.
+- **picotool**: 2.3.0 (project notes) vs 2.2.0 (seen on the author's second Mac).
+- **Current boot set**: the dossiers name set 558 (kernel #125); the author's current notes already name
+  set 560 (kernel #127). The bootargs quoted are those of 558.
+
+## Open questions for the author
+
+1. Run the manual flow once: plain RP2350-USB-A (or the rig with the PD parts unused), USB-A to USB-C cable,
+   DFU by buttons, `scripts/boot/boot.sh`. Record: does the exploit reach PWND on button-entered DFU with
+   `T8027_RELAY_DFU_LAYOUT=1`; if not, with `=0`?
+2. Does the iPad stay in DFU while it is moved from the computer to the board? Does upstream's order
+   (board running, then plug the iPad in) work too?
+3. After a failed exploit on button DFU: does a force restart reliably leave the hung DFU, and is a board
+   restart enough?
+4. Does the RP2350-USB-A's USB-A port power the iPad sufficiently (voltage under load >= 4.75 V)?
+5. Run the cleaned `scripts/boot/autodfu/*.sh` and `hold-gfx-sio.sh` once on the rig to confirm they behave
+   like the originals.
+6. Run `scripts/fetch-firmware.sh` on a clean machine to confirm the `ipsw` directory naming and the hashes.
+7. Which Homebrew packages does the idevicerestore source build need?
+8. Rig hardware gaps: VBUS MOSFET part/topology, 5 V source, LM393 reference network and output pull-up,
+   breakout product, cable, D+/D- connection to the USB-A port, and BC546 vs 2N7000 for PD_TX.
+9. Can the AutoDFU wrapper be rebuilt from the current source and still boot (the historical image
+   `c404ec91...` is not reproducible)?

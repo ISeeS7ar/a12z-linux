@@ -1,0 +1,10 @@
+[Unit]
+Description=A12Z: hold the CPU clock up while there is input
+
+[Service]
+ExecStart=/usr/local/bin/a12z-input-boost.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

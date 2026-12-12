@@ -1,0 +1,212 @@
+# 6. Root file system: Debian 13 "trixie" with GNOME
+
+This step builds the ext4 image that [05-storage.md](05-storage.md) writes into the iPad, and
+configures it so that it ends up like the author's running system.
+
+**Honest state:** the author built his root once with an earlier version of `build-rootfs.sh`
+(RUN484) and then configured everything **by hand on the device** over two weeks. The scripts here
+reproduce that: `build-rootfs.sh` is the author's script with a variable user name and the
+device's package list, and `configure.sh` performs the manual steps, with files taken from a
+snapshot of the running iPad (2026-12-12). **The root file system has never been rebuilt from
+scratch with these scripts.** See `STATUS-install.md` for which step is which.
+
+## 6.1 Requirements
+
+- An **arm64** machine with Docker (the author: Docker Desktop on an Apple silicon Mac). The build
+  runs `debian:trixie` in a privileged container and uses `chroot`; on an x86 host it would need
+  qemu-user emulation, which was never tried.
+- Network access from the container (Debian mirror, GitHub, extensions.gnome.org).
+- Optional inputs in `rootfs/inputs/` (or `A12Z_INPUTS=<dir>`), all of which you produce yourself:
+
+| File | From | Without it |
+|---|---|---|
+| `mesa-g11.tar.gz` | the Mesa build of this repository (contains `opt/mesa-g11`) | GNOME runs on Debian's Mesa, i.e. software rendering |
+| `j417-mtfw.bin` | `firmware/mtfw.py` from your own IPSW's touch firmware | touch does not come back after sleep (the initramfs copy covers normal boots) |
+| `iosfw/wifi-4378b1/` | your iPad's own iPadOS system volume, `System/Library/DriverExtensions/com.apple.DriverKit-AppleBCMWLAN.dext/Firmware/C-4378__s-B1/` (files `mulana.trx`, `mulana.clmb`, `mulana.txcb`, `P-mulana_M-*_V-*__m-*.txt`) | no Wi-Fi |
+| `iosfw/bt/` | same volume, `usr/share/firmware/bluetooth/BCM4378B1_*_PCIE_MulanA_*` | no Bluetooth |
+| `adaptive-brightness@dmy3k.github.io.v34.zip` | the GNOME extension | downloaded from extensions.gnome.org |
+
+The author got the Wi-Fi/BT files by mounting the iPadOS system volume read-only from Linux
+(`losetup -r` on `nvme0n1p1`, then `mount -t apfs -o ro,vol=0`; the exact command lines were not
+recorded). These files are Apple's and are not distributed here.
+
+## 6.2 Build
+
+```sh
+cd rootfs
+A12Z_USER=yourname ./build-rootfs.sh
+```
+
+Output in `rootfs/out/`: `a12z-rootfs.ext4` (label `a12z-root`), `packages.txt` (every installed
+package with its version), `SHA256SUMS`.
+
+| Variable | Default | |
+|---|---|---|
+| `A12Z_USER` | `user` | desktop user |
+| `A12Z_HOSTNAME` | `a12z` | |
+| `A12Z_TZ` | `Europe/Vienna` | author's value |
+| `A12Z_LOCALES` | `en_US.UTF-8 de_AT.UTF-8` | first one becomes `LANG` |
+| `A12Z_XKBLAYOUT` | `at` | author's value (console layout; the author's GNOME input source was also `at`) |
+| `SIZE` | `9G` | ext4 size while building |
+| `SHRINK_TO` | `4G` | shrunk size that is copied to the iPad; empty disables. The author's root used about 2.4 GB in RUN484; with the full package list it is larger, raise this if `resize2fs` refuses |
+| `CONFIGURE` | `1` | `0` skips `configure.sh` (gives the plain RUN484-style root) |
+| `A12Z_INPUTS` | `rootfs/inputs` | see above |
+| `DOCKER` | `docker` | |
+
+What `build-rootfs.sh` does (as the author's script):
+
+- `mmdebstrap --variant=important --components=main,non-free-firmware --include=<packages.txt> trixie`.
+- Host name, `/etc/hosts`, time zone, locales, keyboard layout.
+- `/etc/fstab` **without** an entry for `/` (the initramfs mounts `/dev/dm-0`), and
+  `a12z-growfs.service` (one `resize2fs` on the first boot).
+- User `A12Z_USER` in the groups `sudo,video,render,input,netdev`, **empty password**, sudo without
+  password; gdm3 autologin on Wayland.
+- Root autologin on the USB ACM console `ttyGS0` (drop-in for `serial-getty@ttyGS0`); root password
+  locked.
+- sshd with `PasswordAuthentication no`; host keys removed from the image and generated on the first
+  boot by `a12z-sshkeys.service`.
+- Default target `graphical.target`; `fastfetch` in the user's `.bashrc`.
+- Runs `configure.sh` in the new root (below).
+- `mkfs.ext4 -L a12z-root -d <root>`, then shrink to `SHRINK_TO` (`e2fsck -fy`, `resize2fs`,
+  `truncate`; the author did this shrink by hand with these commands).
+
+**Security:** the desktop user has no password and passwordless sudo, and root has a shell on the
+USB console without login. This is the author's choice for a device that only he touches. ssh only
+accepts keys, and no key is installed: add your own to `~/.ssh/authorized_keys` if you want ssh.
+
+## 6.3 Packages
+
+`rootfs/packages.txt` is the device's `apt-mark showmanual` list (154 packages), minus the optional
+ones below. It contains the build tools `configure.sh` needs on the device (gcc, meson,
+ninja-build, pkg-config, libva-dev, libdrm-dev, ladspa-sdk) and the tools the author installed for
+work on the device (apitrace, linux-perf, strace, tcpdump, evtest, gpiod, v4l-utils, vainfo,
+glmark2-es2-wayland, gstreamer, ffmpeg). The first image on the iPad was built with a much shorter
+list; the rest was installed later with `apt`. A build from this list has not been done; package
+versions will be whatever trixie has on the day you build.
+
+### Optional, not installed
+
+| Item | Why left out | How the author had it |
+|---|---|---|
+| Google Chrome (`google-chrome-stable`) | proprietary download | Google's arm64 apt repository (`/etc/apt/sources.list.d/google-chrome.sources`); uses VA-API decoding through `LIBVA_DRIVER_NAME=asahi` |
+| Geekbench 6.7.1 | proprietary benchmark | unpacked to `/opt/geekbench/` |
+| Widevine CDM 4.10.2662.3 | proprietary, from a ChromeOS image | extracted manually (Asahi Linux widevine-installer method) to `/var/lib/widevine`, plus Firefox configuration |
+| `spotifast` | personal application | |
+| wallpaper, clock format, colour scheme, battery percentage, mouse, app window sizes, folders | personal settings | from the author's dconf dump |
+
+## 6.4 What configure.sh does
+
+`configure.sh` runs as root in the target root, either in the chroot during the build
+(`A12Z_MODE=image`, nothing is started) or later on the running iPad (`sudo A12Z_USER=... ./configure.sh`,
+`A12Z_MODE=device`, then reboot). Steps:
+
+| # | Step | Source |
+|---|---|---|
+| 1 | Install the overlay files (table 6.5) and the UCM link `/usr/share/alsa/ucm2/conf.d/apple-dispext/apple-dispext.conf -> ../../Apple/dispext/dispext.conf` | device snapshot; link from the author's command history |
+| 1 | Append `LIBVA_DRIVER_NAME=asahi` to `/etc/environment` | author's command history |
+| 2 | Build the speaker protection plugin `gcc -O2 -fPIC -shared -Wall -o j417_protect.so src/j417_protect.c -lm` to `/usr/lib/ladspa/j417_protect.so` | the author's `audio/install.sh` |
+| 3 | Add the user to the group `pipewire` if it exists | author's command history |
+| 4 | Swap: `fallocate -l 2G /swapfile; chmod 600; mkswap`, fstab `/swapfile none swap sw,pri=10 0 0`, plus the `swapspace` package | author's commands; in image mode a one-shot `a12z-swapfile.service` does it after the first-boot grow (2 GiB would not fit the shrunk image) |
+| 5 | Enable `a12z-gpu-thermal`, `a12z-input-boost`, `a12z-powerkey`, `a12z-udc-guard`, `j417-rotate`, `swapspace`; unmask `sleep.target`/`suspend.target` (no-op on a fresh system) | the device's list of enabled units |
+| 6 | Build and install the VA-API driver: AsahiLinux/asahi-va-driver commit `60e1558f1585ebc9519843cb753e957a7cbb1373` (2.0), `meson setup build && meson install -C build` to `/usr/lib/aarch64-linux-gnu/dri/asahi_drv_video.so` | author's command history (RUN525; he copied the source over instead of downloading it) |
+| 7 | Mesa: untar `mesa-g11.tar.gz` to `/`, `/etc/ld.so.conf.d/00-mesa-g11.conf` (`/opt/mesa-g11/lib`), copy the build's `asahi_icd.aarch64.json` to `/etc/vulkan/icd.d/`, `ldconfig` | author's commands |
+| 8 | Firmware from your device: touch firmware to `/lib/firmware/apple/j417-mtfw.bin`; Wi-Fi/BT files renamed into `/lib/firmware/brcm/` (`brcmfmac4378b1-pcie.apple,mulana.*`, `brcmbt4378b1-apple,mulana-{u,m}.{bin,ptb}`) | the author's `/root/fwinst.sh` from the device |
+| 9 | GNOME: install the Adaptive Brightness extension v34 into the user's `~/.local/share/gnome-shell/extensions/`, and set the hardware-related settings (table 6.6) | author's commands; values from the device's dconf dump |
+
+Debian's own Mesa stays installed; `/opt/mesa-g11` takes precedence through the ld.so configuration.
+Rollback: delete `/etc/ld.so.conf.d/00-mesa-g11.conf` and `/etc/vulkan/icd.d/asahi_icd.aarch64.json`,
+run `ldconfig`, restart gdm.
+
+## 6.5 Overlay files
+
+All from the device snapshot unless noted. Only comments were touched where they named the author.
+
+| File | Purpose |
+|---|---|
+| `usr/local/bin/a12z-powerkey.py`, `etc/systemd/system/a12z-powerkey.service` | side button blanks/wakes the screen through GNOME's screen saver interface, a tap wakes the dark screen, 3 s after blanking the system suspends (s2idle) |
+| `usr/lib/systemd/system-sleep/a12z` | after resume, tells a12z-powerkey to switch the screen on (the kernel swallows the waking key press) |
+| `etc/systemd/logind.conf.d/a12z.conf` | logind ignores the power key (a12z-powerkey handles it) |
+| `etc/modules-load.d/a12z-uinput.conf` | loads `uinput` (a12z-powerkey's virtual wake key) |
+| `usr/local/bin/a12z-gpu-thermal.py` + `.service` | limits the GPU's top performance states by die temperature (the firmware's own thermal limits are pinned by the driver) |
+| `usr/local/bin/a12z-input-boost.py` + `.service` | raises the CPU clock floor during input when frames arrive late |
+| `usr/local/sbin/a12z-udc-guard` + `.service` | keeps the USB gadget off the bus unless a USB host is attached (stopped 15-s stutters). The kernel has had a fix since; the service is still enabled on the device |
+| `usr/local/sbin/a12z-usb-role` | manual switch of the USB-C data role (`host|device|auto|status`); not a service |
+| `etc/udev/rules.d/61-a12z-accel.rules` | accelerometer mount matrix (screen rotation) |
+| `etc/udev/rules.d/62-a12z-als.rules` | ambient light sensor scale 0.5 (rough calibration without a lux meter) |
+| `etc/pipewire/pipewire.conf.d/60-j417-speakers.conf` | the speaker sink "iPad-Lautsprecher": crossover, EQ and thermal/excursion protection |
+| `etc/wireplumber/wireplumber.conf.d/51-j417.conf` | pins the speaker device to 4 channels S16LE 48 kHz, hides the raw device and the sense-data capture |
+| `usr/local/sbin/j417-rotate.py` + `j417-rotate.service` | stereo follows the screen orientation (amp slot mixer controls) |
+| `etc/systemd/system/user@.service.d/10-audio-rt.conf` | `LimitRTPRIO=95`, `LimitNICE=-19` for PipeWire (dropouts without) |
+| `usr/share/alsa/ucm2/Apple/dispext/{dispext.conf,HiFi.conf}` | external display audio shows as "HDMI / DisplayPort" |
+| `etc/environment.d/50-a12z-va.conf` | `LIBVA_DRIVER_NAME=asahi`, `MOZ_DISABLE_RDD_SANDBOX=1` (see 6.7) |
+| `etc/firefox-esr/a12z-hwdec.js` | Firefox: VA-API decoding on, AV1 off. **From the author's repository, not in the snapshot** (the snapshot did not include `/etc/firefox-esr`) |
+| `etc/ld.so.conf.d/00-mesa-g11.conf` | Mesa library path |
+| `etc/vulkan/icd.d/asahi_icd.aarch64.json` | fallback only; normally the file from the Mesa tarball is used |
+| `src/j417_protect.c` (not an overlay file) | source of the LADSPA speaker protection plugin |
+
+`a12z-growfs.service`, `a12z-sshkeys.service`, `/etc/gdm3/daemon.conf`, `/etc/fstab` and the
+serial-getty drop-in are written by `build-rootfs.sh`; their content matches the snapshot apart from
+the user name.
+
+### Left out of the overlay
+
+From the device's `/usr/local/bin` and `/usr/local/sbin`:
+
+- `testpat.py` (test picture for display CRC experiments), `*.bak-pre-*`, `__pycache__/`.
+- `j417amp.py`: userspace amplifier initialisation from before the kernel driver existed; its service
+  was removed in RUN499. It writes GPIO registers through `/dev/mem`. Not used by anything.
+
+From the author's repository overlay: the experiment scripts (`amp.py`, `ampmaster.py`,
+`ampsearch.py`, `combo.py`, `cut2.py`, `cut4.py`, `dispdump.py`, `fhtest.py`, `fmtcycle.py`,
+`fmtlock.py`, `left2.py`, `lefttest.py`, `looptest.py`, `mclktry.py`, `noboost.py`, `pincfg.py`,
+`pinds.py`, `plltest.py`, `portcut.py`, `portoff.py`, `porttry.py`, `pwtest.py`, `ratetest.py`,
+`redfix.py`, `redrepro.py`, `rot.py`, `safefmt.py`, `sense.py`, `sense2.py`, `st.py`, `testkey.py`,
+`vib.py`), the older top-level `a12z-powerkey.py`, `*.pre-run530` files, `widevine/`,
+`firefox/a12z-gpu.js.removed-run503`, the extension zip (third-party; fetched instead), the touch
+firmware (Apple-derived), and from `audio/`: `gen-speakers-conf.py` (generator of
+`60-j417-speakers.conf`; the generated file is shipped as it runs), `prot_test.c`, `disp_test.c`,
+`xotest.py`, `install.sh` (replaced by `configure.sh`).
+
+From the snapshot's `/etc`: `environment.d/90atk-adaptor.conf`, `90qt-a11y.conf`,
+`modules-load.d/modules.conf`, `sysctl.d/README.sysctl` (package defaults), and
+`apt/sources.list.d/google-chrome.sources` (optional Chrome).
+
+## 6.6 GNOME settings
+
+The author set these per user with `gsettings`. `configure.sh` writes them as system-wide defaults
+into the dconf database `local` (`/etc/dconf/db/local.d/00-a12z`, profile `/etc/dconf/profile/user`),
+so they apply to `A12Z_USER` without a running session; a user can still change them.
+
+| Key | Value | Why |
+|---|---|---|
+| `org.gnome.settings-daemon.plugins.power power-button-action` | `'nothing'` | a12z-powerkey handles the side button |
+| `... idle-dim` | `false` | otherwise GNOME dims to about 30 % after a short idle time |
+| `... ambient-enabled` | `false` | the extension does ambient brightness |
+| `... sleep-inactive-ac-type`, `sleep-inactive-battery-type` | `'nothing'` | no automatic suspend; suspend only via the side button |
+| `org.gnome.desktop.session idle-delay` | `uint32 0` | no automatic blanking |
+| `org.gnome.desktop.screensaver lock-enabled` | `false` | the user has no password |
+| `org.gnome.desktop.wm.preferences button-layout` | `'appmenu:minimize,maximize,close'` | window buttons for touch |
+| `org.gnome.shell enabled-extensions` | `['adaptive-brightness@dmy3k.github.io']` | |
+| `org.gnome.shell.extensions.adaptive-brightness brightness-buckets` | the author's curve (see `configure.sh`) | lux to backlight, matched to the ALS scale |
+
+## 6.7 Things to know
+
+- **Speakers stay off unless you opt in.** The kernel keeps the speaker amplifiers off unless the
+  kernel is booted with `snd_soc_j417.unsafe_speakers=1`, because the kernel has no speaker
+  protection. The protection (thermal and excursion model with iPadOS's own parameters) runs in
+  userspace, in the PipeWire filter chain `60-j417-speakers.conf`, which also does the crossover:
+  woofers on channels 0/1, tweeters on channels 2/3. Applications must play through the
+  "iPad-Lautsprecher" sink only; `51-j417.conf` hides the raw 4-channel device. Do not change
+  "Full scale volts" (12.3, measured): a lower value makes the protection believe the speakers get
+  less power than they do. If PipeWire or the plugin is not running, nothing protects the speakers.
+  The sink names are German on the author's device and were kept as they run.
+- **`MOZ_DISABLE_RDD_SANDBOX=1`** switches off the sandbox of Firefox's media decoder process,
+  because it otherwise cannot open `/dev/media0` and `/dev/video0` and Firefox decodes in software.
+  The author's deliberate trade-off. Remove the line from `/etc/environment.d/50-a12z-va.conf` to
+  get the sandbox (and software decoding) back.
+- The GPU needs the kernel boot arguments `agx.autostart=1 agx.stop_before_init=0` and the GPU
+  firmware from iPadOS 16.6.1 (see the boot documentation); without them GNOME falls back to
+  software rendering.
+- First boot: `a12z-growfs.service` grows the file system, `a12z-sshkeys.service` creates ssh host
+  keys, and in an image built with `configure.sh` `a12z-swapfile.service` creates `/swapfile`.
+- Wi-Fi networks are set up in GNOME Settings as usual.

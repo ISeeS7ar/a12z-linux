@@ -1,0 +1,9 @@
+/fw/
+/build/
+/out/
+*.img4
+*.im4p
+*.ipsw
+*.bin
+.DS_Store
+__pycache__/

@@ -1,0 +1,619 @@
+--- a/drivers/input/touchscreen/apple-mt-spi.c	2026-12-12 16:47:54.958340007 +0000
++++ b/drivers/input/touchscreen/apple-mt-spi.c	2026-12-12 16:47:54.959340007 +0000
+@@ -166,6 +166,7 @@
+ 	bool z2_ready;
+ 	int z2_parity;
+ 	unsigned int z2_bad;
++	unsigned int z2_fail;	/* interrupts in a row without a good frame */
+ 	s16 sensor_min_x, sensor_max_x, sensor_min_y, sensor_max_y;
+ 	bool surface_valid;
+ 	u8 *ztx;
+@@ -667,7 +668,7 @@
+ 		static int dumps = 4;
+ 
+ 		dev_warn_ratelimited(mt->dev, "bad packet crc\n");
+-		/* RUN486: the J417 firmware's packet layout is unknown yet */
++		/* dump the first few, for devices whose packet layout is unknown */
+ 		if (dumps > 0) {
+ 			dumps--;
+ 			print_hex_dump_debug("mt-pkt: ", DUMP_PREFIX_OFFSET,
+@@ -759,6 +760,18 @@
+ 
+ 		if (ret)
+ 			dev_warn_ratelimited(mt->dev, "z2 read: %d\n", ret);
++		/*
++		 * A frame that cannot be read keeps the level interrupt asserted
++		 * and this thread would run back to back. After a run of such
++		 * reads, poll slowly until the chip delivers a good frame again.
++		 */
++		if (valid) {
++			mt->z2_fail = 0;
++		} else if (++mt->z2_fail >= 32) {
++			if (mt->z2_fail == 32)
++				dev_warn(mt->dev, "z2: no good frame in 32 interrupts, slowing down\n");
++			msleep(50);
++		}
+ 		return IRQ_HANDLED;
+ 	}
+ 
+@@ -882,7 +895,7 @@
+ 		return ret;
+ 	if (mt->zrx[0] != Z2_CMD_DEVICE_INFO || !z2_sum_ok(mt->zrx, Z2_CMD_SIZE))
+ 		return -EPROTO;
+-	dev_info(mt->dev, "z2 device info: platform %u interface %u max packet %u\n",
++	dev_dbg(mt->dev, "z2 device info: platform %u interface %u max packet %u\n",
+ 		 mt->zrx[1], mt->zrx[2], get_unaligned_le16(mt->zrx + 3));
+ 	return 0;
+ }
+@@ -983,7 +996,7 @@
+ 	    mt->sensor_max_y <= mt->sensor_min_y)
+ 		return -EPROTO;
+ 	mt->surface_valid = true;
+-	dev_info(mt->dev, "z2 surface %ux%u, x %d..%d, y %d..%d\n",
++	dev_dbg(mt->dev, "z2 surface %ux%u, x %d..%d, y %d..%d\n",
+ 		 get_unaligned_le32(d), get_unaligned_le32(d + 4),
+ 		 mt->sensor_min_x, mt->sensor_max_x,
+ 		 mt->sensor_min_y, mt->sensor_max_y);
+@@ -1079,7 +1092,7 @@
+ 						c[1] == MT_TOUCH_MOVED))
+ 			continue;
+ 		/*
+-		 * J417 (RUN486 corner test): the sensor's x runs along the
++		 * J417 (measured at the corners): the sensor's x runs along the
+ 		 * panel's short side, the framebuffer is 2388x1668 landscape.
+ 		 * Screen X = max_x - sensor y, screen Y = max_y - sensor x.
+ 		 */
+@@ -1190,6 +1203,7 @@
+ /*
+  * A finger on the glass while the chip starts queues a frame. Left there, the
+  * chip never raises its interrupt again, so fetch what comes for @ms.
++ * Returns the number of good frames fetched, or a negative error.
+  */
+ static int z2_drain(struct apple_mt *mt, unsigned int ms)
+ {
+@@ -1204,7 +1218,8 @@
+ 			return ret;
+ 		for (i = 0; ret > 0 && i < 4; i++) {
+ 			ret = z2_read_packet(mt, &valid);
+-			if (ret)
++			/* a garbled length is one bad frame, not a dead chip */
++			if (ret && ret != -EMSGSIZE)
+ 				return ret;
+ 			if (valid) {
+ 				n++;
+@@ -1217,7 +1232,7 @@
+ 	} while (time_before(jiffies, end));
+ 	if (n)
+ 		dev_dbg(mt->dev, "z2 fetched %u frames while starting\n", n);
+-	return 0;
++	return n;
+ }
+ 
+ /* The J172 sequence after the firmware is up: info, first frame, reports. */
+@@ -1232,11 +1247,12 @@
+ 
+ 	mt->z2_parity = 0;
+ 	mt->z2_bad = 0;
++	mt->z2_fail = 0;
+ 	mt->surface_valid = false;
+ 
+ 	/*
+ 	 * The firmware's SPI config says CPOL=1/CPHA=1, but in mode 3 the chip
+-	 * never answered device info (RUN486); mode 0 works at once.
++	 * never answered device info; mode 0 works at once.
+ 	 */
+ 	ret = z2_spi_setup(mt, SPI_MODE_0);
+ 	if (ret)
+@@ -1269,7 +1285,7 @@
+ 		z2_read_report(mt, 0x73, len);
+ 
+ 	ret = z2_drain(mt, 2260);
+-	if (ret)
++	if (ret < 0)
+ 		return ret;
+ 
+ 	ret = z2_cmd(mt, Z2_CMD_WAKE, 0, "wake2", true);
+@@ -1286,18 +1302,30 @@
+ 	if (!z2_report_info(mt, 0xaf, &st, &len))
+ 		dev_dbg(mt->dev, "z2 report enable state %u (2 = on)\n", st);
+ 
+-	ret = z2_drain(mt, 0);
+-	if (!ret)
++	/*
++	 * With a finger on the glass the chip keeps queueing frames, so data
++	 * waiting here is only a problem if it cannot be read: a good frame
++	 * shows the chip is streaming, and the interrupt takes over.
++	 */
++	for (i = 0; i < 20; i++) {
++		int fetched = z2_drain(mt, 0);
++
++		if (fetched < 0)
++			return fetched;
+ 		ret = z2_pending(mt);
++		if (ret <= 0 || fetched)
++			break;
++		msleep(10);
++	}
+ 	if (ret < 0)
+ 		return ret;
+-	if (ret) {
++	if (ret && i == 20) {
+ 		dev_warn(mt->dev, "z2 frame of %d bytes stuck, starting again\n", ret);
+ 		return -EAGAIN;
+ 	}
+ 
+ 	mt->z2_ready = true;
+-	dev_info(mt->dev, "z2 runtime up\n");
++	dev_dbg(mt->dev, "z2 runtime up\n");
+ 	return 0;
+ }
+ 
+@@ -1333,11 +1361,35 @@
+ 	return input_register_device(input);
+ }
+ 
++/*
++ * The bootloader's SPI settings, as probe first sets them: "CS Delay" in the
++ * firmware's SPI config, 200000 ns. z2_init() changes them for the runtime.
++ */
++static int apple_mt_spi_boot(struct spi_device *spi)
++{
++	spi->mode = SPI_MODE_0;
++	spi->bits_per_word = 8;
++	spi->cs_setup.value = 200;
++	spi->cs_setup.unit = SPI_DELAY_UNIT_USECS;
++	spi->cs_hold.value = 0;
++	spi->cs_hold.unit = SPI_DELAY_UNIT_USECS;
++	spi->cs_inactive.value = 0;
++	spi->cs_inactive.unit = SPI_DELAY_UNIT_USECS;
++	return spi_setup(spi);
++}
++
+ /* Power on, release reset and replay the boot script: 2.6 s. */
+ static int apple_mt_start_once(struct apple_mt *mt, const struct firmware *fw)
+ {
+ 	int ret;
+ 
++	/* a restart after z2_init() must not boot with the runtime's timing */
++	if (mt->z2) {
++		ret = apple_mt_spi_boot(mt->spi);
++		if (ret)
++			return ret;
++	}
++
+ 	ret = apple_mt_power_on(mt);
+ 	if (ret)
+ 		return ret;
+@@ -1529,9 +1581,14 @@
+ 		if (!pdev)
+ 			return -EPROBE_DEFER;
+ 		mt->smc = platform_get_drvdata(pdev);
+-		put_device(&pdev->dev);
+-		if (!mt->smc)
++		if (!mt->smc) {
++			put_device(&pdev->dev);
+ 			return -EPROBE_DEFER;
++		}
++		/* unbind before the SMC goes, suspend before and resume after it */
++		if (!device_link_add(dev, &pdev->dev, DL_FLAG_AUTOREMOVE_CONSUMER))
++			dev_warn(dev, "no device link to the SMC\n");
++		put_device(&pdev->dev);
+ 		if (of_property_read_string(dev->of_node, "apple,smc-ldo-key", &ldo) ||
+ 		    of_property_read_string(dev->of_node, "apple,smc-ana-key", &ana) ||
+ 		    strlen(ldo) != 4 || strlen(ana) != 4)
+@@ -1567,7 +1624,10 @@
+ 	if (ret)
+ 		return dev_err_probe(dev, ret, "bring-up failed\n");
+ 
+-	/* Undone in reverse: interrupt, work, input, then power. */
++	/*
++	 * Undone in reverse: work, interrupt, input, then power. The work goes
++	 * first, so a resume still running cannot enable a freed interrupt.
++	 */
+ 	ret = devm_add_action_or_reset(dev, apple_mt_stop, mt);
+ 	if (ret)
+ 		return ret;
+@@ -1576,14 +1636,20 @@
+ 	if (ret)
+ 		return ret;
+ 
++	ret = devm_request_threaded_irq(dev, spi->irq, NULL, apple_mt_irq,
++					IRQF_ONESHOT | IRQF_NO_AUTOEN,
++					"apple-mt", mt);
++	if (ret)
++		return ret;
++
+ 	ret = devm_add_action_or_reset(dev, apple_mt_cancel, &mt->resume_work);
+ 	if (ret)
+ 		return ret;
+ 
+ 	mt->running = true;
++	enable_irq(spi->irq);
+ 
+-	return devm_request_threaded_irq(dev, spi->irq, NULL, apple_mt_irq,
+-					 IRQF_ONESHOT, "apple-mt", mt);
++	return 0;
+ }
+ 
+ static const struct of_device_id apple_mt_of_match[] = {
+--- a/drivers/iio/light/ct720.c	2026-12-12 16:47:54.962340007 +0000
++++ b/drivers/iio/light/ct720.c	2026-12-12 16:47:54.963340007 +0000
+@@ -18,6 +18,7 @@
+ #include <linux/bits.h>
+ #include <linux/delay.h>
+ #include <linux/i2c.h>
++#include <linux/math64.h>
+ #include <linux/iio/iio.h>
+ #include <linux/module.h>
+ #include <linux/mutex.h>
+@@ -43,6 +44,7 @@
+ 	struct mutex lock;
+ 	u16 ch[CT720_NUM_CH];
+ 	u8 gain;
++	u8 sample_gain;		/* the gain ch[] was measured with */
+ 	int scale_micro;
+ };
+ 
+@@ -99,6 +101,7 @@
+ 
+ 		for (i = 0; i < CT720_NUM_CH; i++)
+ 			data->ch[i] = get_unaligned_le16(&buf[1 + 2 * i]);
++		data->sample_gain = data->gain;
+ 
+ 		if (data->ch[CT720_C] > 40000 && data->gain > 0)
+ 			ret = ct720_set_gain(data, data->gain > 2 ? data->gain - 2 : 0);
+@@ -134,8 +137,10 @@
+ 	mutex_lock(&data->lock);
+ 	ret = ct720_update(data);
+ 	if (chan->type == IIO_LIGHT)
+-		*val = (data->ch[CT720_C] << (CT720_GAIN_MAX - data->gain)) *
+-		       256 / CT720_CYCLES;
++		/* at most 65535 << 19 / 35, which fits an int; the product does not */
++		*val = div_u64((u64)data->ch[CT720_C] <<
++			       (CT720_GAIN_MAX - data->sample_gain + 8),
++			       CT720_CYCLES);
+ 	else
+ 		*val = data->ch[chan->address];
+ 	mutex_unlock(&data->lock);
+@@ -195,6 +200,7 @@
+ 	mutex_init(&data->lock);
+ 	/* a guess, to be replaced by a measured value */
+ 	data->scale_micro = 2000;
++	data->sample_gain = 6;
+ 
+ 	ret = i2c_smbus_write_byte_data(client, CT720_REG_CFG, 0);
+ 	if (!ret)
+--- a/drivers/iio/imu/bmi282.c	2026-12-12 16:47:54.965340007 +0000
++++ b/drivers/iio/imu/bmi282.c	2026-12-12 16:47:54.966340007 +0000
+@@ -9,6 +9,7 @@
+  */
+ #include <linux/bits.h>
+ #include <linux/iio/iio.h>
++#include <linux/jiffies.h>
+ #include <linux/module.h>
+ #include <linux/spi/spi.h>
+ 
+@@ -29,6 +30,7 @@
+ 	struct spi_device *spi;
+ 	struct iio_mount_matrix orientation;
+ 	s16 last[8];	/* last good sample, by register */
++	unsigned long stamp[8];	/* and when it was read */
+ 	u8 have;
+ };
+ 
+@@ -79,20 +81,23 @@
+ 		/*
+ 		 * The bus loses a transfer now and then. An error here reaches
+ 		 * iio-sensor-proxy as a missing axis and turns the screen, so
+-		 * try again and then fall back on the last good sample.
++		 * try again and then fall back on the last good sample, if it
++		 * is recent: a bus that stays dead must still show as an error.
+ 		 */
+ 		i = (chan->address >> 1) & 7;
+ 		ret = spi_write_then_read(data->spi, &reg, 1, &raw, 2);
+ 		if (ret)
+ 			ret = spi_write_then_read(data->spi, &reg, 1, &raw, 2);
+ 		if (ret) {
+-			if (!(READ_ONCE(data->have) & BIT(i)))
++			if (!(READ_ONCE(data->have) & BIT(i)) ||
++			    time_after(jiffies, READ_ONCE(data->stamp[i]) + 3 * HZ))
+ 				return ret;
+ 			*val = READ_ONCE(data->last[i]);
+ 			return IIO_VAL_INT;
+ 		}
+ 		*val = (s16)le16_to_cpu(raw);
+ 		WRITE_ONCE(data->last[i], *val);
++		WRITE_ONCE(data->stamp[i], jiffies);
+ 		data->have |= BIT(i);
+ 		return IIO_VAL_INT;
+ 	case IIO_CHAN_INFO_SCALE:
+--- a/drivers/dma/apple-sio.c	2026-12-12 16:47:54.968340007 +0000
++++ b/drivers/dma/apple-sio.c	2026-12-12 16:47:54.969340007 +0000
+@@ -278,9 +278,9 @@
+ 		return NULL;
+ 	}
+ 
+-	/* RUN522: who still holds descriptors when a stream starts? */
++	/* who still holds descriptors when a stream starts? */
+ 	if (used)
+-		dev_warn_ratelimited(siochan->host->dev,
++		dev_dbg(siochan->host->dev,
+ 			"chan %d: prep of %d periods with %d descriptors in use; current tx %p terminated %d inflight %d, work %s\n",
+ 			siochan->no, nperiods, used, siochan->current_tx,
+ 			siochan->current_tx ? siochan->current_tx->terminated : -1,
+--- a/drivers/gpio/gpio-macsmc.c	2026-12-12 16:47:54.974340007 +0000
++++ b/drivers/gpio/gpio-macsmc.c	2026-12-12 16:47:54.975340007 +0000
+@@ -13,6 +13,7 @@
+ #include <linux/hex.h>
+ #include <linux/mfd/core.h>
+ #include <linux/mfd/macsmc.h>
++#include <linux/of.h>
+ 
+ #define MAX_GPIO 64
+ 
+@@ -91,7 +92,8 @@
+ /*
+  * Lines MAX_GPIO and up are the lower case gpXX keys: A12Z iPads drive the
+  * wifi REG_ON through 'gp10' (ADT /amfm function-reg_on), which is a second
+- * PMU GPIO bank the SMC exposes under that prefix.
++ * PMU GPIO bank the SMC exposes under that prefix. Only offered on the A12Z
++ * (t8027); other machines keep the 64 gPXX lines.
+  */
+ static int macsmc_gpio_key(unsigned int offset)
+ {
+@@ -230,7 +232,7 @@
+ 			break;
+ 
+ 		gpio_nr = macsmc_gpio_nr(key);
+-		if (gpio_nr < 0 || gpio_nr > MAX_GPIO) {
++		if (gpio_nr < 0 || gpio_nr >= MAX_GPIO) {
+ 			dev_err(smcgp->dev, "Bad GPIO key %p4ch\n", &key);
+ 			continue;
+ 		}
+@@ -238,7 +240,7 @@
+ 		set_bit(gpio_nr, valid_mask);
+ 	}
+ 
+-	for (i = 0; i < MAX_GPIO; i++) {
++	for (i = 0; ngpios > MAX_GPIO && i < MAX_GPIO; i++) {
+ 		struct apple_smc_key_info info;
+ 
+ 		if (!apple_smc_get_key_info(smcgp->smc, macsmc_gpio_key(MAX_GPIO + i), &info))
+@@ -285,7 +287,8 @@
+ 	smcgp->gc.get_direction = macsmc_gpio_get_direction;
+ 	smcgp->gc.init_valid_mask = macsmc_gpio_init_valid_mask;
+ 	smcgp->gc.can_sleep = true;
+-	smcgp->gc.ngpio = 2 * MAX_GPIO;
++	smcgp->gc.ngpio = of_machine_is_compatible("apple,t8027") ?
++			  2 * MAX_GPIO : MAX_GPIO;
+ 	smcgp->gc.base = -1;
+ 	smcgp->gc.parent = &pdev->dev;
+ 
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c	2026-12-12 16:47:54.981340007 +0000
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c	2026-12-12 16:47:54.982340007 +0000
+@@ -5,6 +5,7 @@
+ 
+ #include <linux/kernel.h>
+ #include <linux/module.h>
++#include <linux/of.h>
+ #include <linux/firmware.h>
+ #include <linux/pci.h>
+ #include <linux/vmalloc.h>
+@@ -2689,9 +2690,11 @@
+ 	 * message the firmware goes silent without an acknowledge). So the
+ 	 * chip is reset for the time of the sleep, which is also its lowest
+ 	 * power state the host can reach, and resume goes through the full
+-	 * remove and probe below, loading the firmware again.
++	 * remove and probe below, loading the firmware again. Only seen on the
++	 * A12Z iPads; Macs with the same chip keep the D3 handshake.
+ 	 */
+-	if (devinfo->ci->chip == BRCM_CC_4378_CHIP_ID) {
++	if (devinfo->ci->chip == BRCM_CC_4378_CHIP_ID &&
++	    of_machine_is_compatible("apple,t8027")) {
+ 		brcmf_pcie_intr_disable(devinfo);
+ 		brcmf_pcie_reset_device(devinfo);
+ 		devinfo->state = BRCMFMAC_PCIE_STATE_DOWN;
+@@ -2772,6 +2775,7 @@
+ 	.suspend = brcmf_pcie_pm_enter_D3,
+ 	.resume = brcmf_pcie_pm_leave_D3,
+ 	.freeze = brcmf_pcie_pm_enter_D3,
++	.thaw = brcmf_pcie_pm_leave_D3,
+ 	.restore = brcmf_pcie_pm_leave_D3,
+ };
+ 
+--- a/sound/soc/apple/j417.c	2026-12-12 16:47:54.985340007 +0000
++++ b/sound/soc/apple/j417.c	2026-12-12 16:47:54.986340007 +0000
+@@ -29,21 +29,32 @@
+ #include <sound/soc.h>
+ 
+ /*
+- * Bring-up knobs, read when the card is bound: change them in
+- * /sys/module/snd_soc_j417/parameters and rebind the driver. Never change
+- * MCA's registers under a running stream, that hangs the SoC.
+- * The ADT's audio-data for the amps has a sync count of 1, which iOS turns
+- * into a frame pulse one BCLK long: DSP A or B here.
++ * The amps run without any speaker protection: no limiter, no thermal or
++ * excursion model, no use of their voltage and current sense feedback, and
++ * no crossover between tweeter and woofer. iPadOS protects the speakers in
++ * software. Until Linux does too, the card only binds when asked for.
++ */
++static bool unsafe_speakers;
++module_param(unsafe_speakers, bool, 0444);
++MODULE_PARM_DESC(unsafe_speakers,
++		 "Bind the speaker card although there is no speaker protection (can damage the speakers)");
++
++/*
++ * Bring-up knobs, read when the card is bound and by hw_params: set them on
++ * the kernel command line or with modprobe. They are read-only at runtime,
++ * since MCA's registers must never change under a running stream (that hangs
++ * the SoC). The ADT's audio-data for the amps has a sync count of 1, which
++ * iOS turns into a frame pulse one BCLK long: DSP A or B here.
+  */
+ /* 0 I2S (default), 1 left justified, 2 DSP A, 3 DSP B (one BCLK frame pulse) */
+ static unsigned int fmt;
+-module_param(fmt, uint, 0644);
++module_param(fmt, uint, 0444);
+ static bool bclk_nb;
+-module_param(bclk_nb, bool, 0644);
++module_param(bclk_nb, bool, 0444);
+ static unsigned int slots = 16;
+-module_param(slots, uint, 0644);
++module_param(slots, uint, 0444);
+ static unsigned int slot_width = 16;
+-module_param(slot_width, uint, 0644);
++module_param(slot_width, uint, 0444);
+ /*
+  * Capture, for looking at what the amps send back (their sense channels, or
+  * the playback data looped through an amp's TX source): which port's data-in
+@@ -51,19 +62,35 @@
+  */
+ /* the one sample rate offered; 0 offers whatever MCA can do */
+ static unsigned int rate = 48000;
+-module_param(rate, uint, 0644);
++module_param(rate, uint, 0444);
+ static unsigned int capport = 1;
+-module_param(capport, uint, 0644);
++module_param(capport, uint, 0444);
+ static unsigned int rxslot;
+-module_param(rxslot, uint, 0644);
++module_param(rxslot, uint, 0444);
+ /*
+- * RUN530: playback channels offered, in slots 0..chans-1. Four: left and
+- * right for the woofers (slots 0, 1) and for the tweeters (slots 2, 3), so
+- * userspace can run a crossover; the amps' "ASP RX Slot" controls pick.
+- * MCA's DMA adapter takes at most four.
++ * Playback channels offered, in slots 0..chans-1. Four: left and right for
++ * the woofers (slots 0, 1) and for the tweeters (slots 2, 3), so userspace
++ * can run a crossover; the amps' "ASP RX Slot" controls pick. MCA's DMA
++ * adapter takes at most four.
+  */
+ static unsigned int chans = 4;
+-module_param(chans, uint, 0644);
++module_param(chans, uint, 0444);
++
++/*
++ * Channel maps, so the four channel stream is not taken for surround 4.0
++ * with rear speakers: the woofers are front left and right, the tweeter
++ * channels have no standard position and are left unknown, so a channel
++ * mixer does not upmix into them.
++ */
++static const struct snd_pcm_chmap_elem j417_chmaps[] = {
++	{ .channels = 1, .map = { SNDRV_CHMAP_MONO } },
++	{ .channels = 2, .map = { SNDRV_CHMAP_FL, SNDRV_CHMAP_FR } },
++	{ .channels = 3, .map = { SNDRV_CHMAP_FL, SNDRV_CHMAP_FR,
++				  SNDRV_CHMAP_UNKNOWN } },
++	{ .channels = 4, .map = { SNDRV_CHMAP_FL, SNDRV_CHMAP_FR,
++				  SNDRV_CHMAP_UNKNOWN, SNDRV_CHMAP_UNKNOWN } },
++	{ }
++};
+ 
+ static unsigned int j417_dai_fmt(void)
+ {
+@@ -158,6 +185,20 @@
+ 	},
+ };
+ 
++/* The front end's PCM exists only once every link is set up. */
++static int j417_late_probe(struct snd_soc_card *card)
++{
++	struct snd_soc_pcm_runtime *rtd;
++
++	for_each_card_rtds(card, rtd) {
++		if (rtd->dai_link != &j417_links[0] || !rtd->pcm)
++			continue;
++		return snd_pcm_add_chmap_ctls(rtd->pcm, SNDRV_PCM_STREAM_PLAYBACK,
++					      j417_chmaps, chans, 0, NULL);
++	}
++	return 0;
++}
++
+ static struct snd_soc_dapm_route j417_routes[] = {
+ 	{ "I2S1 TX", NULL, "PCM1 TX" },
+ 	{ "I2S2 TX", NULL, "PCM1 TX" },
+@@ -247,17 +288,22 @@
+ 	struct dma_chan *chan;
+ 	int i, ret;
+ 
++	if (!unsafe_speakers) {
++		dev_warn(dev, "speakers not enabled: there is no speaker protection (no limiter, no V/I sense feedback, no crossover), so full scale audio can damage them; boot with snd_soc_j417.unsafe_speakers=1 to enable them anyway\n");
++		return -ENODEV;
++	}
++
++	/* the knobs are read-only from here on: keep them in range */
++	chans = clamp(chans, 1U, 4U);
++	if (!slots || slots > 32)
++		slots = 16;
++	if (rxslot >= slots)
++		rxslot = 0;
++
+ 	card = devm_kzalloc(dev, sizeof(*card), GFP_KERNEL);
+ 	if (!card)
+ 		return -ENOMEM;
+ 
+-	ret = j417_parse_amps(dev, "apple,port1-amps", &j417_links[1]);
+-	if (ret)
+-		return ret;
+-	ret = j417_parse_amps(dev, "apple,port2-amps", &j417_links[2]);
+-	if (ret)
+-		return ret;
+-
+ 	mca = of_parse_phandle(dev->of_node, "apple,mca", 0);
+ 	if (!mca)
+ 		return dev_err_probe(dev, -EINVAL, "missing apple,mca\n");
+@@ -273,6 +319,14 @@
+ 	}
+ 	dma_release_channel(chan);
+ 
++	/* after the wait, so a deferral does not take the amps' nodes again */
++	ret = j417_parse_amps(dev, "apple,port1-amps", &j417_links[1]);
++	if (ret)
++		return ret;
++	ret = j417_parse_amps(dev, "apple,port2-amps", &j417_links[2]);
++	if (ret)
++		return ret;
++
+ 	/* The node reference is kept for the card's lifetime. */
+ 	fe_cpus[0].of_node = mca;
+ 	fe_platforms[0].of_node = mca;
+@@ -291,6 +345,7 @@
+ 	card->owner = THIS_MODULE;
+ 	card->dai_link = j417_links;
+ 	card->num_links = ARRAY_SIZE(j417_links);
++	card->late_probe = j417_late_probe;
+ 	ret = j417_parse_boost(dev, card);
+ 	if (ret)
+ 		return ret;
+--- a/sound/soc/apple/mca.c	2026-12-12 16:47:54.991340007 +0000
++++ b/sound/soc/apple/mca.c	2026-12-12 16:47:54.992340007 +0000
+@@ -683,9 +683,10 @@
+ 	switch (fmt & SND_SOC_DAIFMT_INV_MASK) {
+ 	case SND_SOC_DAIFMT_NB_IF:
+ 	case SND_SOC_DAIFMT_IB_IF:
+-		/* the pulse's polarity is fixed, take only the bit clock edge */
+-		if (!cl->fsync_pulse)
+-			fpol_inv ^= 1;
++		/* the pulse's polarity is fixed: no frame inversion */
++		if (cl->fsync_pulse)
++			goto err;
++		fpol_inv ^= 1;
+ 		break;
+ 	}
+ 
+@@ -1067,8 +1068,15 @@
+ 	hw.info = SNDRV_PCM_INFO_MMAP | SNDRV_PCM_INFO_MMAP_VALID |
+ 		  SNDRV_PCM_INFO_INTERLEAVED;
+ 	hw.periods_min = 2;
+-	/* apple-sio: one descriptor per period, 64 for all channels; the external display's audio needs some */
+-	hw.periods_max = 32;
++	/*
++	 * apple-sio (t8020 MCA): one descriptor per period, 64 for all
++	 * channels; the external display's audio needs some. ADMAC on later
++	 * SoCs has no such limit.
++	 */
++	if (of_device_is_compatible(component->dev->of_node, "apple,t8020-mca"))
++		hw.periods_max = 32;
++	else
++		hw.periods_max = UINT_MAX;
+ 	hw.period_bytes_min = 256;
+ 	hw.period_bytes_max = dma_get_max_seg_size(dma_dev);
+ 	hw.buffer_bytes_max = SIZE_MAX;
