@@ -96,4 +96,11 @@ Not run: an x86 host, a Linux host.
   trees (same bases and patch stacks as here) and run on the device; the from-scratch build of this
   repository was not repeated with them. `mesa-0011` fixes a black picture when the compositor
   scanned out a full-screen client's buffer directly.
-
+- `linux/patches/linux-0147` to `linux-0153` (AOP firmware loader, AFK/EPIC transport, light, motion,
+  compass and pressure sensors through the AOP), the device tree with the AOP mode on by default, and
+  the AOP firmware step of `fetch-firmware.sh`, `build-initramfs.sh` and `pack.sh` (`DTS_DEFS`) were
+  added the same day. Kernel and device tree were built in the author's working tree and run on the
+  device: all five sensors deliver plausible values, touch, auto-rotation and auto-brightness work,
+  the regression set passed (60 GPU switches, 7 picture cycles, 8 sleep cycles) and sleep power was
+  727 mW over 300 s (before: 772 mW). The changed scripts of this repository were syntax-checked but
+  not run, and the from-scratch build was not repeated.

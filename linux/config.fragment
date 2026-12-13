@@ -74,3 +74,11 @@ CONFIG_TYPEC=y
 CONFIG_TYPEC_TPS6598X=y
 # external display (DisplayPort over USB-C), built in
 CONFIG_DRM_APPLE_DISPEXT=y
+
+# AOP (always-on processor) firmware mode: loader, transport and the sensors
+# behind it. Needs apple/aop-ipad8b.bin in the initramfs.
+CONFIG_APPLE_AOP_T8020=y
+CONFIG_APPLE_AOP_ALS=y
+CONFIG_APPLE_AOP_IMU=y
+CONFIG_APPLE_AOP_COMPASS=y
+CONFIG_APPLE_AOP_PRESSURE=y

@@ -278,6 +278,22 @@ it on only after that chain is installed, and at your own risk:
 This appends `snd_soc_j417.unsafe_speakers=1`, which reproduces the author's current command line
 exactly.
 
+**Sensors come through Apple's AOP firmware by default.** The motion sensor (BMI282), the two light
+sensors (CT720), the compass and the barometer hang off the always-on processor (AOP). The device
+tree enables the AOP mode: the kernel loads `apple/aop-ipad8b.bin` from the initramfs (fetched by
+`fetch-firmware.sh`, see [03-firmware.md](03-firmware.md)), starts the AOP and reads the sensors
+through its services (`apple-aop-als`, `apple-aop-imu`, `apple-aop-compass`, `apple-aop-pressure`;
+IIO devices `ct720` x2, `bmi282`, `hscdtd602a`, `bmp284`). The firmware then owns the AOP's I2C and
+SPI buses, so Linux's own drivers for those sensors are disabled. A running AOP cannot be loaded a
+second time; it keeps running through s2idle. Without the firmware file there are no sensors in
+this mode. To get the earlier behaviour (AOP stopped, Linux drives the buses itself: accelerometer,
+gyroscope and light sensors, but no compass and no barometer), build the device tree with
+
+    DTS_DEFS=-DA12Z_NO_AOP scripts/build/pack.sh
+
+The sensor values are not factory-calibrated: the firmware runs with its `nCal` patchbay entry at 1
+("no calibration"), because the per-device calibration lives in syscfg and is not passed on.
+
 ## 4.10 Mesa: `build-mesa.sh`
 
     scripts/build/build-mesa.sh

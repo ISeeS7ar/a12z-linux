@@ -17,14 +17,14 @@ tethered: every boot goes through DFU and a boot ROM exploit run from an RP2350 
 | USB-C | Device (gadget) mode, host mode with USB 2 and SuperSpeed, automatic role switch |
 | External display | DisplayPort alternate mode with audio, mode from EDID |
 | Audio | All eight speaker amplifiers, off by default (see Safety) |
-| Sensors | Accelerometer (auto-rotation), ambient light (auto-brightness), SoC temperatures |
+| Sensors | Through Apple's AOP (always-on processor) firmware, loaded by the kernel: accelerometer and gyroscope (auto-rotation), two ambient light sensors (auto-brightness), compass, barometer; SoC temperatures |
 | Buttons | Side button (screen off/on, sleep), volume buttons |
 | Power | CPU frequency scaling, cpuidle, battery and charging status, RTC |
 | Sleep | s2idle at about 0.77 W, wake by the side button; panel and display chain powered down while the screen is off |
 
 ## What does not work
 
-- Cameras, microphones, Face ID, Apple Pencil, Smart Connector, cellular, GPS, compass, barometer, proximity sensor.
+- Cameras, microphones, Face ID, Apple Pencil, Smart Connector, cellular, GPS, proximity sensor.
 - AV1 hardware decoding.
 - Wake from sleep by touch, RTC alarm or cable.
 - The GPU stays powered while idle (the firmware's idle power-off faults), costing about 45 mW in sleep.

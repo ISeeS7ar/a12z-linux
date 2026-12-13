@@ -19,7 +19,8 @@
 # Which build each file comes from (see docs/03-firmware.md):
 #   22G100 (iPadOS 18.6.2)  iBSS. The 24B156 iBSS never starts m1n1.
 #   24B156 (iPadOS 27.2.1)  DeviceTree (current working boot set), SmartIO (SIO)
-#                           firmware, J417 multitouch firmware, BuildManifest and
+#                           firmware, AOP (sensor coprocessor) firmware, J417
+#                           multitouch firmware, BuildManifest and
 #                           Restore.plist (ticket request), kernelcache (only to
 #                           extract com.apple.driver.AppleT8027TypeCPhy for the
 #                           USB3 PHY table)
@@ -30,7 +31,7 @@
 #
 # Outputs in $FW_DIR/out/:
 #   iBSS.raw, iBSS.patched.raw (if BADAPPLE_DIR), DeviceTree.j417ap.bin,
-#   J417_Multitouch.plist, j417-mtfw.bin, t8027-usb3-sram.bin
+#   J417_Multitouch.plist, j417-mtfw.bin, t8027-usb3-sram.bin, aop-ipad8b.bin
 # Inputs used directly by the boot scripts stay where ipsw puts them:
 #   $FW_DIR/20G81__iPad8,9/Firmware/agx/armfw_g11g.im4p
 #   $FW_DIR/24B156__iPad8,9/Firmware/SmartIOFirmware_ASCv2.im4p
@@ -64,6 +65,8 @@ H_SIO_24B156=a3dc2e8674b32a94ae4cf039c0a41cb0cdde3b37bbd97d60c21d96ba8ed4712b
 H_MT_24B156_IM4P=bdbfd12e7363c6abeac08d96221a150f1168a3fe7f9d95607361cfb8e15475bc
 H_MT_24B156_PLIST=90d414fb7b2c9108a62b65e13beae9195e44ea801c83ec2b8fab5df90c74d4cd
 H_MTFW_BIN=7db726af376d028157f785b7f772f1e434f5231fcbd20b9d1d7a3a6d096200e9
+H_AOP_24B156_IM4P=553b4dbb0dace0ba8d24267ae018c6715d07f0cf6bc7d6840ab1ed046a814bc6
+H_AOP_24B156_BIN=39bcdea4716c4bf00daa78373a27f526b359e4e87a2d34314f28b4fe1d5064f9
 H_KC_24B156=dabc3c6c665909e8b0b91b5553fa8c012d89fc9c9a459d6da03b0e6416a7df24
 H_GFX_20G81=a52ce5f5131f18dca6b382d0f260f73783528f0ba93856723631c79e90969220
 # The kext and the usb3-sram.bin hashes are checked inside firmware/usb3-sram.py.
@@ -137,6 +140,9 @@ verify "$SIO" $H_SIO_24B156
 MT=$(fwpath 24B156 Firmware/J417_Multitouch.im4p)
 need "$MT" $H_MT_24B156_IM4P --build 24B156 'J417_Multitouch'
 
+AOP=$(fwpath 24B156 Firmware/AOP/aopfw-ipad8baop.RELEASE.im4p)
+need "$AOP" $H_AOP_24B156_IM4P --build 24B156 '^Firmware/AOP/aopfw-ipad8baop.RELEASE.im4p$'
+
 KC=$(fwpath 24B156 kernelcache.release.ipad8b)
 need "$KC" $H_KC_24B156 --build 24B156 '^kernelcache\.release\.ipad8b$'
 
@@ -174,6 +180,10 @@ verify "$OUT/J417_Multitouch.plist" $H_MT_24B156_PLIST
 "$PYTHON" "$REPO/firmware/mtfw.py" "$OUT/J417_Multitouch.plist" "$OUT/j417-mtfw.bin" K1F19,7
 verify "$OUT/j417-mtfw.bin" $H_MTFW_BIN
 
+log "AOP: aopfw-ipad8baop.RELEASE.im4p -> aop-ipad8b.bin (Mach-O, loaded by the kernel)"
+[ -f "$OUT/aop-ipad8b.bin" ] || "$IPSW" img4 im4p extract -o "$OUT/aop-ipad8b.bin" "$AOP"
+verify "$OUT/aop-ipad8b.bin" $H_AOP_24B156_BIN
+
 log "USB3 PHY: kernelcache -> com.apple.driver.AppleT8027TypeCPhy -> t8027-usb3-sram.bin"
 KDIR=$FW_DIR/kc-24B156
 mkdir -p "$KDIR"
@@ -194,7 +204,7 @@ fi
 
 # layout the build scripts read (docs/fw-dir-layout.md)
 mkdir -p "$FW_DIR/apple"
-cp "$OUT/j417-mtfw.bin" "$OUT/t8027-usb3-sram.bin" "$FW_DIR/apple/"
+cp "$OUT/j417-mtfw.bin" "$OUT/t8027-usb3-sram.bin" "$OUT/aop-ipad8b.bin" "$FW_DIR/apple/"
 
 cat <<EOF
 

@@ -125,6 +125,7 @@ needs converting. Nothing it produces may be committed or redistributed.
 | `BuildManifest.plist`, `Firmware/all_flash/DeviceTree.j417ap.im4p` | **24B156** (iPadOS 27.2.1) | `ipsw download ipsw --device iPad8,9 --build 24B156 --pattern '^(BuildManifest.plist\|Firmware/all_flash/DeviceTree.j417ap.im4p)$' -y` (originally run with `--latest`, which was 24B156 then) | Apple DeviceTree for the boot set; manifest for the ticket |
 | `Restore.plist`, `Firmware/SmartIOFirmware_ASCv2.im4p` | 24B156 | `ipsw download ipsw --device iPad8,9 --build 24B156 --pattern '^(Restore.plist\|Firmware/SmartIOFirmware_ASCv2.im4p)$' -y` | SIO (audio/SPI DMA coprocessor) firmware, loaded by iBoot in the hold step |
 | `Firmware/J417_Multitouch.im4p` | 24B156 | `ipsw download ipsw --device iPad8,9 --build 24B156 --pattern 'J417_Multitouch' -y` | touch controller op list |
+| `Firmware/AOP/aopfw-ipad8baop.RELEASE.im4p` | 24B156 | `ipsw download ipsw --device iPad8,9 --build 24B156 --pattern '^Firmware/AOP/aopfw-ipad8baop.RELEASE.im4p$' -y` | firmware of the always-on processor (AOP), which owns the motion, light, compass and pressure sensors. Unlike GPU and SIO it is not loaded by iBoot: the kernel loads the extracted Mach-O itself, so it needs no ticket |
 | `kernelcache.release.ipad8b` | 24B156 | `ipsw download ipsw --device iPad8,9 --build 24B156 --pattern '^kernelcache\.release\.ipad8b$'` | only to extract `com.apple.driver.AppleT8027TypeCPhy` for the USB3 PHY table |
 | `Firmware/agx/armfw_g11g.im4p` | **20G81** (iPadOS 16.6.1) | `ipsw download ipsw --device iPad8,9 --build 20G81 --pattern 'armfw_g11' -y` | GPU firmware, loaded by iBoot in the hold step. The agx driver writes the 16.6.1 init-block format; 18.x and 27.x GPU firmware crash with an SError. |
 
@@ -141,6 +142,7 @@ Conversions done by the script (outputs in `$FW_DIR/out/`):
 | `iBSS.patched.raw` | badapple `tools/iboot-image4-patch.py iBSS.raw iBSS.patched.raw`: replaces the first two instructions of `image4_validate_property_callback` (found via the "EKEY" anchor, walking back to `pacibsp`) with `mov w0,#0; ret`; patch site 0x2ee54 in 22G100. Needs `BADAPPLE_DIR` ([kieroid/badapple](https://github.com/kieroid/badapple), commit 06092a2). | `c5929850...a1f2` |
 | `DeviceTree.j417ap.bin` | `ipsw img4 im4p extract` of the 24B156 DeviceTree | `f406adf9...00d6` |
 | `J417_Multitouch.plist`, `j417-mtfw.bin` | `ipsw img4 im4p extract`, then `firmware/mtfw.py <plist> j417-mtfw.bin K1F19,7` (personality = ADT `hid-merge-personality`, 46 ops) | `7db726af...00e9` |
+| `aop-ipad8b.bin` | `ipsw img4 im4p extract` of the AOP firmware (im4p `553b4dbb...4bc6`) | `39bcdea4...64f9` |
 | `t8027-usb3-sram.bin` | `ipsw kernel dec <kernelcache>`, `ipsw kernel extract <decompressed> com.apple.driver.AppleT8027TypeCPhy`, `firmware/usb3-sram.py <kext> t8027-usb3-sram.bin` (the script checks both hashes) | checked by `usb3-sram.py` |
 
 The GPU and SIO `.im4p` files are used as they are by `scripts/boot/hold-gfx-sio.sh`.

@@ -18,6 +18,25 @@
 #include <dt-bindings/phy/phy.h>
 #include <dt-bindings/thermal/thermal.h>
 
+/*
+ * AOP firmware mode, on by default: Linux loads Apple's AOP firmware
+ * (apple/aop-ipad8b.bin, must be in the initramfs), the firmware owns the
+ * AOP I2C and SPI buses and their power states, and the sensors come through
+ * it (apple-aop-als, apple-aop-imu, apple-aop-compass, apple-aop-pressure).
+ * With A12Z_NO_AOP defined (pass -DA12Z_NO_AOP to cpp) the AOP stays stopped
+ * and Linux drives the buses directly (ct720, bmi282; no compass, no
+ * barometer). Without the firmware file the AOP mode has no sensors.
+ * A12Z_AOP_MIC enables the node of a microphone driver that is not part of
+ * this stack yet (leave it off).
+ */
+#ifndef A12Z_NO_AOP
+#define A12Z_AOP
+#endif
+/* #define A12Z_AOP_MIC */
+#if defined(A12Z_AOP_MIC) && !defined(A12Z_AOP)
+#define A12Z_AOP
+#endif
+
 / {
 	compatible = "apple,j417", "apple,t8027", "apple,arm-platform";
 	model = "Apple iPad Pro 11-inch (2nd generation, Wi-Fi)";
@@ -78,6 +97,17 @@
 			size = <0x0 0xc000000>;
 			alignment = <0x0 0x400000>;
 			alloc-ranges = <0x9 0x0 0x0 0x50000000>;
+		};
+
+		/*
+		 * IOVAs the AOP loader maps behind the DMA API: __ETEXT at 0,
+		 * __EDATA at 0x20000 and the __MISC register windows at their
+		 * low 32 address bits (0x2b44c000..0x3e430fff). Keep the DMA
+		 * allocator for the AOP below 1 GiB out of there.
+		 */
+		aop_iova: aop-iova {
+			iommu-addresses = <&aop 0x0 0x0 0x0 0x40000000>;
+			status = "disabled";
 		};
 	};
 
@@ -1576,6 +1606,97 @@
 			};
 		};
 
+		/*
+		 * The always-on processor (ADT /arm-io/aop, iop,ascwrap-v2,
+		 * firmware ipad8baop): ASC at 0x24a400000, its mailbox at
+		 * +0x8000 (IRQs 209..212, ADT order 210, 209, 212, 211 as for
+		 * the GPU's), SRAM at 0x24ae00000, dart-aop (stream 0) at
+		 * 0x24ac00000 with IRQ 224. The AOP power domain is always on
+		 * (iBoot); the firmware switches the mini-PMGR states of its
+		 * buses itself. Enabled only in AOP firmware mode (A12Z_AOP).
+		 */
+		aop_mbox: mbox@24a408000 {
+			compatible = "apple,t8020-asc-mailbox",
+				     "apple,t8015-asc-mailbox";
+			reg = <0x2 0x4a408000 0x0 0x4000>;
+			interrupt-parent = <&aic>;
+			interrupts = <AIC_IRQ 209 IRQ_TYPE_LEVEL_HIGH>,
+				     <AIC_IRQ 210 IRQ_TYPE_LEVEL_HIGH>,
+				     <AIC_IRQ 211 IRQ_TYPE_LEVEL_HIGH>,
+				     <AIC_IRQ 212 IRQ_TYPE_LEVEL_HIGH>;
+			interrupt-names = "send-empty", "send-not-empty",
+					  "recv-empty", "recv-not-empty";
+			#mbox-cells = <0>;
+			status = "disabled";
+		};
+
+		dart_aop: iommu@24ac00000 {
+			compatible = "apple,t8020-dart", "apple,t8103-dart";
+			reg = <0x2 0x4ac00000 0x0 0x4000>;
+			interrupt-parent = <&aic>;
+			interrupts = <AIC_IRQ 224 IRQ_TYPE_LEVEL_HIGH>;
+			#iommu-cells = <1>;
+			status = "disabled";
+		};
+
+		aop: aop@24a400000 {
+			compatible = "apple,t8027-aop";
+			reg = <0x2 0x4a400000 0x0 0x8000>,
+			      <0x2 0x4ae00000 0x0 0x190000>;
+			reg-names = "asc", "sram";
+			mboxes = <&aop_mbox>;
+			iommus = <&dart_aop 0>;
+			memory-region = <&aop_iova>;
+			/* Firmware/AOP/aopfw-ipad8baop.RELEASE.im4p, payload */
+			firmware-name = "apple/aop-ipad8b.bin";
+			status = "disabled";
+
+			/*
+			 * Services of the firmware; a child is created once the
+			 * firmware has announced all of its apple,services.
+			 * Light sensors in the order of the direct nodes (0x29,
+			 * then 0x39).
+			 */
+			aop_als2: light-sensor-0 {
+				compatible = "apple,aop-als";
+				apple,services = "als2";	/* I2C 0x29 */
+			};
+
+			aop_als: light-sensor-1 {
+				compatible = "apple,aop-als";
+				apple,services = "als";		/* I2C 0x39 */
+			};
+
+			/* chip axes as for bmi282: udev sets the mount matrix */
+			aop_imu: imu {
+				compatible = "apple,aop-imu";
+				apple,services = "accel", "gyro";
+			};
+
+			aop_compass: compass {
+				compatible = "apple,aop-compass";
+				apple,services = "compass";
+			};
+
+			aop_pressure: pressure {
+				compatible = "apple,aop-pressure";
+				apple,services = "pressure";
+			};
+
+			/*
+			 * DRAFT: the five PDM microphones through the AOP audio
+			 * firmware, samples in SIO channel 0x8d (ADT alc0 RX:
+			 * flags 0x21, FIFO 0x960, trigger 0x3c0).
+			 */
+			aop_mic: microphones {
+				compatible = "apple,aop-mic";
+				apple,services = "aop-audio";
+				dmas = <&sio 0x8d 0x21 0x960 0x3c0>;
+				dma-names = "rx";
+				status = "disabled";
+			};
+		};
+
 		smc_mbox: mbox@23e408000 {
 			compatible = "apple,t8020-asc-mailbox", "apple,t8015-asc-mailbox";
 			reg = <0x2 0x3e408000 0x0 0x4000>;
@@ -1625,3 +1746,64 @@
 		};
 	};
 };
+
+#ifdef A12Z_AOP
+/*
+ * AOP firmware mode: the firmware drives the AOP I2C and SPI masters and
+ * their mini-PMGR states, so Linux keeps its hands off them.
+ */
+&aop_i2c0 {
+	status = "disabled";
+};
+
+&aop_i2c1 {
+	status = "disabled";
+};
+
+&aop_spi0 {
+	status = "disabled";
+};
+
+&ps_aop_i2cm0 {
+	status = "disabled";
+};
+
+&ps_aop_i2cm1 {
+	status = "disabled";
+};
+
+&ps_aop_spi0 {
+	status = "disabled";
+};
+
+&ps_aop_31 {
+	status = "disabled";
+};
+
+&aop_iova {
+	status = "okay";
+};
+
+&aop_mbox {
+	status = "okay";
+};
+
+&dart_aop {
+	status = "okay";
+};
+
+&aop {
+	status = "okay";
+};
+#endif
+
+#ifdef A12Z_AOP_MIC
+&aop_mic {
+	status = "okay";
+};
+
+/* the microphone channel is 0x8d */
+&sio {
+	dma-channels = <144>;
+};
+#endif

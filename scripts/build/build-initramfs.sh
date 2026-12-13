@@ -6,6 +6,7 @@
 #   /init                             initramfs/init
 #   /lib/firmware/apple/j417-mtfw.bin       touch firmware          } only if present
 #   /lib/firmware/apple/t8027-usb3-sram.bin USB3 PHY SRAM table     } in $FW_DIR
+#   /lib/firmware/apple/aop-ipad8b.bin      AOP (sensor) firmware   }
 #   /lib/firmware/brcm/...                  Wi-Fi/Bluetooth firmware}
 #   /bin/a12z-dmlinear + /etc/a12z-root.extents   only if $FW_DIR/a12z-root.extents exists
 #
@@ -17,7 +18,8 @@
 #   FW_DIR   directory filled by scripts/fetch-firmware.sh and the install
 #            procedure (default: ./fw in the repository). Host path, mounted
 #            read-only. Expected layout:
-#              apple/j417-mtfw.bin  apple/t8027-usb3-sram.bin  brcm/  a12z-root.extents
+#              apple/j417-mtfw.bin  apple/t8027-usb3-sram.bin  apple/aop-ipad8b.bin
+#              brcm/  a12z-root.extents
 #
 # Output: out/initramfs/initramfs.gz and out/initramfs/CONTENTS.txt
 set -euo pipefail
@@ -58,6 +60,15 @@ if [ -f "$FW/apple/t8027-usb3-sram.bin" ]; then
 	install -m 644 "$FW/apple/t8027-usb3-sram.bin" "$R/lib/firmware/apple/t8027-usb3-sram.bin"
 else
 	echo "note: no apple/t8027-usb3-sram.bin in FW_DIR, no SuperSpeed" >&2
+fi
+# AOP firmware; the loader is built in and starts the sensor coprocessor
+# before the root is mounted. Without it there are no motion/light sensors
+# (or build the DTB with -DA12Z_NO_AOP for the direct drivers).
+if [ -f "$FW/apple/aop-ipad8b.bin" ]; then
+	mkdir -p "$R/lib/firmware/apple"
+	install -m 644 "$FW/apple/aop-ipad8b.bin" "$R/lib/firmware/apple/aop-ipad8b.bin"
+else
+	echo "note: no apple/aop-ipad8b.bin in FW_DIR, no sensors (see DTS_DEFS=-DA12Z_NO_AOP)" >&2
 fi
 # BCM4378B1 Wi-Fi/Bluetooth firmware (board mulana), renamed for brcmfmac and
 # hci_bcm4377; both drivers are built in

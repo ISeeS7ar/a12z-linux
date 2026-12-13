@@ -24,6 +24,8 @@
 #   SPEAKERS=1      append snd_soc_j417.unsafe_speakers=1 (default: off, see
 #                   docs/04-building.md: the driver has no speaker protection)
 #   EXTRA_BOOTARGS  appended to the command line, e.g. for one debug boot
+#   DTS_DEFS        cpp options for the device tree, e.g. -DA12Z_NO_AOP (sensors
+#                   through Linux's own bus drivers instead of the AOP firmware)
 #   FW_DIR          firmware/root map directory for the initramfs (default ./fw)
 #   IPSW            ipsw binary (default: ipsw)   PYTHON  (default: python3)
 set -euo pipefail
@@ -37,7 +39,8 @@ IM4M=$BUILD_DIR/hoolock-docs/binaries/im4m/0x8015.im4m
 if [ "${1:-}" = dtb ]; then
 	in_container || die "the dtb stage runs inside a12z-builder"
 	mkdir -p "$W"
-	cpp -nostdinc -I"$BA/include" -I"$REPO/dts" -undef -D__DTS__ -x assembler-with-cpp \
+	# shellcheck disable=SC2086  # DTS_DEFS is a list of -D options
+	cpp -nostdinc -I"$BA/include" -I"$REPO/dts" -undef -D__DTS__ ${DTS_DEFS:-} -x assembler-with-cpp \
 		"$REPO/dts/t8027-j417.dts" -o "$W/t8027-j417.dts.pp"
 	dtc -I dts -O dtb -o "$W/t8027-j417.dtb" "$W/t8027-j417.dts.pp"
 	exit 0
@@ -61,7 +64,7 @@ done
 
 # container stage
 mkdir -p "$W" "$C" "$S"
-"$DOCKER" run --rm --platform "$PLATFORM" -e A12Z_IN_CONTAINER=1 -v "$REPO":/work -w /work \
+"$DOCKER" run --rm --platform "$PLATFORM" -e A12Z_IN_CONTAINER=1 -e DTS_DEFS="${DTS_DEFS:-}" -v "$REPO":/work -w /work \
 	"$BUILDER_IMAGE" /work/scripts/build/pack.sh dtb
 "$(dirname "$0")/build-initramfs.sh"
 DTB=$W/t8027-j417.dtb
