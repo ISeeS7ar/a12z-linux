@@ -88,3 +88,12 @@ files), `pack.sh` with `SPEAKERS=1`.
   equals a clean build of commit 24a0a3bd plus `mesa/patches`.
 
 Not run: an x86 host, a Linux host.
+
+## Added after the end-to-end run (2026-12-13)
+
+- `linux/patches/linux-0146-apple-h11p-vrr.patch` and
+  `mesa/patches/mesa-0011-a12z-no-dumb-scanout-for-imports.patch` were built in the author's working
+  trees (same bases and patch stacks as here) and run on the device; the from-scratch build of this
+  repository was not repeated with them. `mesa-0011` fixes a black picture when the compositor
+  scanned out a full-screen client's buffer directly.
+

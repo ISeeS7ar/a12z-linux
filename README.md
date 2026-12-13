@@ -8,7 +8,7 @@ tethered: every boot goes through DFU and a boot ROM exploit run from an RP2350 
 
 | Area | State |
 |---|---|
-| Display | Internal panel 2388x1668 at 120 Hz, correct colours, tear-free, backlight, rotation |
+| Display | Internal panel 2388x1668 at 120 Hz, correct colours, tear-free, backlight, rotation; variable refresh rate 24 to 120 Hz (experimental, off by default, see [docs/07-booting.md](docs/07-booting.md)) |
 | Touch | Multitouch through the Apple touch controller (firmware from your own iPadOS image) |
 | GPU | OpenGL ES and Vulkan through Mesa's asahi driver (G11G), GNOME on Wayland, browsers accelerated |
 | Video decoding | H.264, HEVC (8/10 bit) and VP9 in hardware, used by Firefox and Chrome through VA-API |

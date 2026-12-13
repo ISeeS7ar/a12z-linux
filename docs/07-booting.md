@@ -181,3 +181,40 @@ The computer sees `2e8a:4747` and `boot.sh` prints `EXPLOIT-FAILED` (exit 4) wit
 On the author's rig a failed attempt was simply followed by a new AutoDFU from the hung DFU, without a
 force restart; that path needs the PD hardware. Whether a hung DFU can be left by a force restart
 every time was not tested by the author. More in [troubleshooting.md](troubleshooting.md).
+
+## Variable refresh rate (experimental)
+
+The internal panel is a ProMotion panel: a frame can be held for up to 41.7 ms, which gives 24 to
+120 Hz in steps of 4.17 ms. The display driver can do this per frame (`linux-0146`). It is off by
+default.
+
+Switch it on in the driver, either until the next boot:
+
+    echo 1 > /sys/module/apple_h11p/parameters/vrr
+
+or for every boot by adding `apple_h11p.vrr=1` to the kernel command line (`EXTRA_BOOTARGS` of
+`pack.sh`). The connector then reports `vrr_capable` and the driver follows the CRTC property
+`VRR_ENABLED`.
+
+In GNOME, as the desktop user:
+
+    gsettings set org.gnome.mutter experimental-features "['variable-refresh-rate']"
+
+then log out and in again. Settings → Displays now has a switch for the variable refresh rate;
+switching it off there returns to the fixed 120 Hz mode. `/sys/kernel/debug/dri/1/vrr_state` (the
+number may differ) shows whether it is active and how long the current frame is.
+
+What to expect:
+
+- Mutter 48 uses VRR only while one window covers the whole screen (a video or a game in full
+  screen). The normal desktop stays at 120 Hz.
+- Measured with a still full-screen picture at fixed brightness: about 1.3 W at 24 Hz against 2.3 W
+  at 120 Hz. Sleep power is unchanged.
+- Firefox draws at 60 instead of 120 frames per second while VRR is active, and not in step with
+  the panel, which can show as slight judder. Chrome is reported to run well.
+- There is no overdrive or brightness compensation per frame length, and the panel charge balance is
+  only a rough stand-in for what the firmware does on iPadOS. Flicker, a brightness step between
+  frame lengths and image retention have not been evaluated. If you see any of these, raise
+  `/sys/module/apple_h11p/parameters/vrr_min_hz` (for example to 48 or 60) or switch VRR off.
+- The other parameters under `/sys/module/apple_h11p/parameters/vrr_*` are described in the patch.
+

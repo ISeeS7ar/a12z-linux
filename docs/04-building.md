@@ -286,7 +286,7 @@ In `a12z-mesa-builder` with volume `a12z-mesa` at `/src`:
 
 1. Fetches Mesa `24a0a3bddf5588d7f087e8f40658ba5e17af6094` from gitlab.freedesktop.org into
    `/src/mesa` (once).
-2. Applies `mesa/patches/mesa-0001` ... `mesa-0010` in order (`mesa-0001-asahi-g11` is
+2. Applies `mesa/patches/mesa-0001` ... `mesa-0011` in order (`mesa-0001-asahi-g11` is
    badapple's G11 support, the rest is A12Z work). Applied patches are tracked by name and hash
    in `/src/mesa/.a12z-applied`; a patch that does not apply, or one that changed after it was
    applied, stops the build.
