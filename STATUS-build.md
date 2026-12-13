@@ -104,3 +104,8 @@ Not run: an x86 host, a Linux host.
   the regression set passed (60 GPU switches, 7 picture cycles, 8 sleep cycles) and sleep power was
   727 mW over 300 s (before: 772 mW). The changed scripts of this repository were syntax-checked but
   not run, and the from-scratch build was not repeated.
+- `linux/patches/linux-0156-apple-mbox-send-race.patch` (0154 and 0155 are not part of this stack):
+  two senders waiting for a full mailbox FIFO could lose their messages; seen as an AOP that came up
+  with 0 of 22 endpoints in one of about 20 boots. Built and booted once with the fix (22 of 22,
+  sleep and wake work); the rare failure itself could not be reproduced on demand, so the fix is
+  verified by reading the code, not by statistics.

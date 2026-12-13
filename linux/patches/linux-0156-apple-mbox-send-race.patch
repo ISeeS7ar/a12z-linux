@@ -1,0 +1,73 @@
+From: a12z-linux <a12z-linux@invalid>
+Subject: [PATCH] soc: apple: mailbox: several senders waiting for a full FIFO
+
+apple_mbox_send() arms the send-empty interrupt and resets the completion
+each time it finds the FIFO full. With two senders waiting at once (seen
+while the AOP boots: the RTKit receive worker answers a buffer request
+while the boot path starts endpoints) the second one enables an enabled
+interrupt ("Unbalanced enable for IRQ") and can reset the completion after
+the interrupt has fired. Then both time out and their messages are lost;
+the AOP came up with 0 of 22 endpoints in one of about 20 boots.
+
+Arm the interrupt and reset the completion only when it is not armed, and
+wake all waiters.
+---
+diff --git a/drivers/soc/apple/mailbox.c b/drivers/soc/apple/mailbox.c
+index 5c4845518..3518d51ab 100644
+--- a/drivers/soc/apple/mailbox.c
++++ b/drivers/soc/apple/mailbox.c
+@@ -132,13 +132,23 @@ int apple_mbox_send(struct apple_mbox *mbox, const struct apple_mbox_msg msg,
+ 		 * only get the interrupt once the FIFO has been cleared again.
+ 		 * If the FIFO is already empty before the ack it will fire again
+ 		 * immediately after the ack.
++		 *
++		 * Several senders can wait here at once: only the first one
++		 * arms the interrupt and resets the completion, the interrupt
++		 * wakes all of them. Otherwise a second sender re-armed an
++		 * armed interrupt (unbalanced enable) and could reset the
++		 * completion after it had fired, so that both timed out and
++		 * their messages were lost.
+ 		 */
+-		if (mbox->hw->has_irq_controls) {
+-			writel_relaxed(mbox->hw->irq_bit_send_empty,
+-				       mbox->regs + mbox->hw->irq_ack);
++		if (!mbox->tx_irq_on) {
++			if (mbox->hw->has_irq_controls) {
++				writel_relaxed(mbox->hw->irq_bit_send_empty,
++					       mbox->regs + mbox->hw->irq_ack);
++			}
++			reinit_completion(&mbox->tx_empty);
++			mbox->tx_irq_on = true;
++			enable_irq(mbox->irq_send_empty);
+ 		}
+-		enable_irq(mbox->irq_send_empty);
+-		reinit_completion(&mbox->tx_empty);
+ 		spin_unlock_irqrestore(&mbox->tx_lock, flags);
+ 
+ 		t = wait_for_completion_interruptible_timeout(
+@@ -175,8 +185,11 @@ static irqreturn_t apple_mbox_send_empty_irq(int irq, void *data)
+ 	 * it at the main controller again.
+ 	 */
+ 	spin_lock(&mbox->tx_lock);
+-	disable_irq_nosync(mbox->irq_send_empty);
+-	complete(&mbox->tx_empty);
++	if (mbox->tx_irq_on) {
++		disable_irq_nosync(mbox->irq_send_empty);
++		mbox->tx_irq_on = false;
++	}
++	complete_all(&mbox->tx_empty);
+ 	spin_unlock(&mbox->tx_lock);
+ 
+ 	return IRQ_HANDLED;
+diff --git a/drivers/soc/apple/mailbox.h b/drivers/soc/apple/mailbox.h
+index f73a8913d..f390b3b8b 100644
+--- a/drivers/soc/apple/mailbox.h
++++ b/drivers/soc/apple/mailbox.h
+@@ -30,6 +30,7 @@ struct apple_mbox {
+ 	spinlock_t tx_lock;
+ 
+ 	struct completion tx_empty;
++	bool tx_irq_on;
+ 
+ 	/** Receive callback for incoming messages */
+ 	void (*rx)(struct apple_mbox *mbox, struct apple_mbox_msg msg, void *cookie);
