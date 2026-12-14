@@ -116,3 +116,8 @@ Not run: an x86 host, a Linux host.
   the device: 800 idle on/off cycles without a GPU halt, glmark2 unchanged against the GPU kept on, the
   regression set passed (60 GPU switches, 7 picture cycles, 8 sleep cycles), sleep power 681 and 636 mW over
   300 s (before: 727 mW). The from-scratch build of this repository was not repeated.
+  Revised the same day after a review: no idle message to the firmware during system sleep, and suspend
+  waits up to 100 ms for jobs still in flight so the GPU powers down for the sleep (logged with dynamic
+  debug); switching idle_off on at runtime starts the mechanism. Tested: suspend under GPU load 3/3,
+  sleep 681 and 682 mW with the GPU powered down at both suspends. One hang in a sleep cycle of the
+  regression set was seen with an intermediate build and is not explained.
