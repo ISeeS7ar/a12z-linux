@@ -26,13 +26,14 @@
  * With A12Z_NO_AOP defined (pass -DA12Z_NO_AOP to cpp) the AOP stays stopped
  * and Linux drives the buses directly (ct720, bmi282; no compass, no
  * barometer). Without the firmware file the AOP mode has no sensors.
- * A12Z_AOP_MIC enables the node of a microphone driver that is not part of
- * this stack yet (leave it off).
+ * A12Z_NO_AOP_MIC leaves out the microphones (AOP audio).
  */
 #ifndef A12Z_NO_AOP
 #define A12Z_AOP
 #endif
-/* #define A12Z_AOP_MIC */
+#ifndef A12Z_NO_AOP_MIC
+#define A12Z_AOP_MIC
+#endif
 #if defined(A12Z_AOP_MIC) && !defined(A12Z_AOP)
 #define A12Z_AOP
 #endif
@@ -79,6 +80,26 @@
 		#size-cells = <2>;
 		ranges;
 		/* To be filled by loader */
+
+		/*
+		 * The SIO reaches the AOP's audio DMA shim and the mini-PMGR
+		 * with its own bus accesses, through its DART (ADT dart-sio,
+		 * mapper-sio "pio-range"). The addresses it uses are the low
+		 * 32 bits of the physical ones. Without these mappings the
+		 * DART faults at 0x4abfd200 and the SIO firmware dies with an
+		 * SError as soon as a LEAP channel (microphones) starts.
+		 */
+		sio_pio_aaud: sio-pio@24ab00000 {
+			reg = <0x2 0x4ab00000 0x0 0x100000>;
+			iommu-addresses = <&sio 0x0 0x4ab00000 0x0 0x100000>;
+			no-map;
+		};
+
+		sio_pio_mini: sio-pio@23d200000 {
+			reg = <0x2 0x3d200000 0x0 0x100000>;
+			iommu-addresses = <&sio 0x0 0x3d200000 0x0 0x100000>;
+			no-map;
+		};
 
 		/*
 		 * Scanout buffers for disp0. The pipe takes only 32
@@ -1270,6 +1291,9 @@
 			#dma-cells = <4>;
 			mboxes = <&sio_mbox>;
 			iommus = <&sio_dart 0>;
+			/* m1n1 appends the firmware's regions */
+			memory-region = <&sio_pio_aaud>, <&sio_pio_mini>;
+			memory-region-names = "pio-aaud", "pio-mini";
 			power-domains = <&ps_sio_cpu>;
 			status = "disabled";
 		};
@@ -1684,14 +1708,16 @@
 			};
 
 			/*
-			 * DRAFT: the five PDM microphones through the AOP audio
+			 * The five PDM microphones through the AOP audio
 			 * firmware, samples in SIO channel 0x8d (ADT alc0 RX:
-			 * flags 0x21, FIFO 0x960, trigger 0x3c0).
+			 * datashape 0x22 for 32 bit, FIFO 0x960, trigger 0x3c0;
+			 * the SIO driver ors the sample width, 2, into the
+			 * flags).
 			 */
 			aop_mic: microphones {
 				compatible = "apple,aop-mic";
 				apple,services = "aop-audio";
-				dmas = <&sio 0x8d 0x21 0x960 0x3c0>;
+				dmas = <&sio 0x8d 0x20 0x960 0x3c0>;
 				dma-names = "rx";
 				status = "disabled";
 			};
