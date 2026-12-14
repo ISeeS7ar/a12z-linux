@@ -140,7 +140,7 @@ needs a second attempt. The computer flow of chapter 7 took 193 s for the same.
 The firmware sends the iBSS in DFU transfers of 2048 bytes, the size the exploit's DFU descriptor
 names (about 12 s). germin8 found that on T8020 only 192 bytes work; on this iPad 192, 256 and 2048
 all booted. If the iBSS upload stalls on another device, build with `-DDFU_CHUNK=192` (about 51 s).
-The computer flow still sends 192-byte transfers through the passthrough.
+The computer flow sends 2048-byte transfers through the passthrough as well (about 14 s).
 
 ## 8.5 If it does not boot
 

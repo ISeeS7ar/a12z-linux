@@ -153,7 +153,7 @@ initramfs (`A12Z_UP initramfs`, exit 3). Only a live Linux can be left by watchd
 ### Timing and success rate (author's logs)
 
 - Typical good try: AutoDFU done at about 22-25 s, passthrough loaded +3 s, PWND +5 s
-  (about 30 s), iBSS upload 51 s, recovery +4 s, devicetree/trustcache about 2 s, kernelcache (14.5 MB)
+  (about 30 s), iBSS upload 51 s (14 s since 2026-12-14 with 2048-byte transfers), recovery +4 s, devicetree/trustcache about 2 s, kernelcache (14.5 MB)
   about 57 s, `bootx_hold` at about 150 s; HOLDCMD adds about 1 minute. About 5 minutes from start to ssh.
   A failed exploit shows the status device at about 64 s; every failed try costs 3-4 minutes more.
 - An early series of 28 reboots: 18 first try, 4 second, 5 third, 1 failed four times; about 60 % per try.

@@ -13,8 +13,9 @@ wait_pwned, read_status_log, dfu_boot) without the RP2350 flashing:
     may re-enumerate right after, so wait 4 s and look again.
   * 2e8a:4747 = the passthrough firmware's status device: the exploit failed.
     Its ring log is printed and the script exits with code 3.
-  * Upload: DFU_DNLOAD (class OUT request 1) in 192-byte chunks at full speed
-    (0x800 at high speed), a zero-length DNLOAD, then request 8 (jump to the
+  * Upload: DFU_DNLOAD (class OUT request 1) in 2048-byte chunks (the DFU
+    descriptor's size; --chunk 192 if the upload stalls, germin8's size on
+    T8020), a zero-length DNLOAD, then request 8 (jump to the
     upload) and request 6. Request 6 usually ends in a pipe error after the
     jump; that is expected. These two requests are part of the patched
     handler's boot sequence; they are not a DFU_CLR_STATUS/DFU_ABORT recovery
@@ -34,8 +35,7 @@ import usb.core
 import usb.util
 
 APPLE = 0x05AC
-CHUNK_FS = 192
-CHUNK_HS = 0x800
+CHUNK = 2048
 
 
 def log(msg: str) -> None:
@@ -87,8 +87,7 @@ def wait_pwned(timeout: float):
     return None, None
 
 
-def dfu_boot(dev, image: bytes) -> None:
-    chunk = CHUNK_FS if dev.speed == usb.util.SPEED_FULL else CHUNK_HS
+def dfu_boot(dev, image: bytes, chunk: int = CHUNK) -> None:
     t = time.monotonic()
     for off in range(0, len(image), chunk):
         dev.ctrl_transfer(0x21, 1, 0, 0, image[off:off + chunk], 5000)
@@ -109,6 +108,8 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("ibss", type=Path)
     ap.add_argument("--pwned-timeout", type=float, default=120)
+    ap.add_argument("--chunk", type=int, default=CHUNK,
+                    help="bytes per DFU_DNLOAD (default 2048, 192 if it stalls)")
     args = ap.parse_args()
     image = args.ibss.read_bytes()
     log(f"waiting up to {args.pwned_timeout:.0f} s for 05ac:1227 PWND or 2e8a:4747")
@@ -121,7 +122,7 @@ def main() -> int:
         log("no pwned DFU device")
         return 2
     try:
-        dfu_boot(dev, image)
+        dfu_boot(dev, image, args.chunk)
     except usb.core.USBError as exc:
         log(f"USB error during the upload: {exc!r}")
         return 4

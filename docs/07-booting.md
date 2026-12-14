@@ -99,7 +99,7 @@ Expected output (abridged; times from the author's logs for the same steps):
 ```
 [..] waiting for the board: iPad in DFU on the USB-A port, board on this computer
 [..] pwned DFU: CPID:8027 ... PWND
-[..] iBSS uploaded: 2462312 bytes, chunk 192, ~51 s        (full speed proxy)
+[..] iBSS uploaded: 2462312 bytes, chunk 2048, ~14 s       (full speed proxy)
 [..] request 8: ack
 [..] request 6: USBError(...) (expected for 6)
      ... irecovery -q output, MODE: Recovery (about 4 s later)
@@ -127,8 +127,9 @@ A12Z_UP ssh
 What happens:
 
 1. `send-ibss.py` waits up to 120 s for the pwned DFU device (after the first sighting it waits 4 s and
-   looks again, because the passthrough re-enumerates), uploads the iBSS by DFU_DNLOAD in 192-byte
-   control transfers, sends a zero-length DNLOAD, then requests 8 and 6. Request 6 normally ends in a pipe
+   looks again, because the passthrough re-enumerates), uploads the iBSS by DFU_DNLOAD in 2048-byte
+   control transfers (`--chunk 192` if the upload stalls; that was the size until 2026-12-14 and
+   took about 51 s), sends a zero-length DNLOAD, then requests 8 and 6. Request 6 normally ends in a pipe
    error; that is expected.
 2. Up to 45 s for iBSS recovery (`05ac:1281`).
 3. `irecovery -f devicetree.img4` + `-c devicetree`, `-f trustcache.img4` + `-c firmware`, after each command a
