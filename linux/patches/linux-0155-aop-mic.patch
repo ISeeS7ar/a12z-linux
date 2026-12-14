@@ -32,8 +32,8 @@ Stage 1 of the decimator is a sinc^4 for 5 and computed; stages 2 and
 ---
  sound/soc/apple/Kconfig   |   9 +
  sound/soc/apple/Makefile  |   2 +
- sound/soc/apple/aop-mic.c | 502 +++++++++++++++++++++++++++++++++++++
- 3 files changed, 513 insertions(+)
+ sound/soc/apple/aop-mic.c | 503 +++++++++++++++++++++++++++++++++++++
+ 3 files changed, 514 insertions(+)
  create mode 100644 sound/soc/apple/aop-mic.c
 
 diff --git a/sound/soc/apple/Kconfig b/sound/soc/apple/Kconfig
@@ -69,7 +69,7 @@ new file mode 100644
 index 00000000..00000000
 --- /dev/null
 +++ b/sound/soc/apple/aop-mic.c
-@@ -0,0 +1,502 @@
+@@ -0,0 +1,503 @@
 +// SPDX-License-Identifier: GPL-2.0-only OR MIT
 +/*
 + * Microphones of the 2020 iPad Pro through the AOP audio firmware (service
@@ -444,7 +444,8 @@ index 00000000..00000000
 +		.channels_min = AOP_MIC_CHANNELS,
 +		.channels_max = AOP_MIC_CHANNELS,
 +		.periods_min = 2,
-+		.periods_max = UINT_MAX,
++		/* the SIO driver has 32 descriptors per channel */
++		.periods_max = 16,
 +		.period_bytes_min = 256,
 +		.period_bytes_max = 0x4000,
 +		.buffer_bytes_max = SIZE_MAX,
