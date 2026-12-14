@@ -63,6 +63,10 @@ inst 644 etc/udev/rules.d/61-a12z-accel.rules
 inst 644 etc/udev/rules.d/62-a12z-als.rules
 inst 644 etc/pipewire/pipewire.conf.d/60-j417-speakers.conf
 inst 644 etc/wireplumber/wireplumber.conf.d/51-j417.conf
+inst 644 etc/wireplumber/wireplumber.conf.d/52-j417-speakers-volume.conf
+inst 644 usr/local/share/wireplumber/scripts/j417-speakers-volume.lua
+inst 644 etc/systemd/user/j417-speakers-prime.service
+inst 755 usr/local/bin/j417-speakers-prime
 inst 644 etc/environment.d/50-a12z-va.conf
 inst 644 etc/firefox-esr/a12z-hwdec.js
 inst 644 usr/share/alsa/ucm2/Apple/dispext/dispext.conf
@@ -124,6 +128,8 @@ fi
 # --- 5. services ---------------------------------------------------------------
 systemctl enable a12z-gpu-thermal.service a12z-input-boost.service a12z-powerkey.service \
 	a12z-udc-guard.service j417-rotate.service swapspace.service
+# speaker volume kept across restarts (session unit, for every user)
+systemctl --global enable j417-speakers-prime.service
 # masked in RUN493, unmasked again in RUN534; a no-op on a fresh system
 systemctl unmask sleep.target suspend.target >/dev/null 2>&1 || true
 

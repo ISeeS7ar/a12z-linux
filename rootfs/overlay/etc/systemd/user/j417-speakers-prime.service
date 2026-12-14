@@ -1,0 +1,11 @@
+[Unit]
+Description=Let the iPad speaker filter take its saved volume (A12Z)
+After=wireplumber.service pipewire.service
+Requisite=wireplumber.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/j417-speakers-prime
+
+[Install]
+WantedBy=wireplumber.service

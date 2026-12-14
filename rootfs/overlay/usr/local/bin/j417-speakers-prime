@@ -1,0 +1,13 @@
+#!/bin/sh
+# Plays 0.1 s of silence through the "iPad-Lautsprecher" filter once per session.
+# A filter that has never run has no audio format and takes no volume, so GNOME
+# showed 100 % until the first sound; after this run j417-speakers-volume.lua
+# sets the saved volume.
+i=0
+until pw-cli ls Node 2>/dev/null | grep -q 'node.name = "j417_speakers"'; do
+	i=$((i + 1)); [ $i -gt 40 ] && exit 0
+	sleep 0.25
+done
+head -c 19200 /dev/zero | pw-cat --playback --raw --format s16 --rate 48000 --channels 2 \
+	--target j417_speakers --media-role Test - >/dev/null 2>&1
+exit 0
