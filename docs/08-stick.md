@@ -124,7 +124,7 @@ board while you want the iPad to keep running.
 | orange, blinking then steady | starting, waiting for the iPad |
 | magenta | AutoDFU over USB-PD (PD variant) |
 | blue | exploit |
-| cyan, blinking | sending the images (about 66 s) |
+| cyan, blinking | sending the images (about 27 s) |
 | green | `bootx` sent, m1n1 takes over |
 | red | failed and out of attempts |
 
@@ -134,8 +134,13 @@ status device `2e8a:4747`; that is normal here, not a failure. `scripts/boot/sti
 connected computer prints the firmware's log.
 
 Times on the author's rig (PD variant, from the start of the board to ssh, including the iPad's
-restart out of Linux): 109 to 113 s, once 159 s when the firmware needed a second attempt. The
-computer flow of chapter 7 took 193 s for the same.
+restart out of Linux): 73 s, of which 27 s are the uploads; about 50 s more when the firmware
+needs a second attempt. The computer flow of chapter 7 took 193 s for the same.
+
+The firmware sends the iBSS in DFU transfers of 2048 bytes, the size the exploit's DFU descriptor
+names (about 12 s). germin8 found that on T8020 only 192 bytes work; on this iPad 192, 256 and 2048
+all booted. If the iBSS upload stalls on another device, build with `-DDFU_CHUNK=192` (about 51 s).
+The computer flow still sends 192-byte transfers through the passthrough.
 
 ## 8.5 If it does not boot
 

@@ -51,7 +51,7 @@ Legend:
 | `pack.sh`: `stage2.bin`, `kernelcache-stage1.img4`, `lzss-literal.py` | cleaned, not run | the tested files were made with the same commands by hand; the multiple-of-64 retry for stage 1 was never needed |
 | Boot volume scripts (`a12z-boot-setup`, `a12z-boot-lba`, `a12z-kernel-install`) | tested | on the author's device; the file was created before the script existed, so the script's create branch ran only up to "exists" |
 | m1n1 boot menu (volume down), fallback on an empty boot volume, watchdog after a hang | derived, not run | |
-| Stick firmware with AutoDFU (`USBLITER8_STICK_PD=1`) | tested | 6 of 6 boots on the rig, one of them on the firmware's second attempt; 109 to 113 s from board start to ssh |
+| Stick firmware with AutoDFU (`USBLITER8_STICK_PD=1`) | tested | 6 of 6 boots on the rig with 192-byte DFU transfers (109 to 113 s from board start to ssh); with the 2048-byte default 4 boots, 73 s, uploads 26.8 s; a failed exploit is retried as before |
 | Stick firmware without AutoDFU | tested once | DFU was entered by the rig's AutoDFU firmware, not by buttons |
 | `scripts/boot/stick-images.sh` | cleaned, not run | the author copied the same six files by hand |
 
