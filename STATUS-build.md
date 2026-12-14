@@ -109,3 +109,10 @@ Not run: an x86 host, a Linux host.
   with 0 of 22 endpoints in one of about 20 boots. Built and booted once with the fix (22 of 22,
   sleep and wake work); the rare failure itself could not be reproduced on demand, so the fix is
   verified by reading the code, not by statistics.
+- `linux/patches/linux-0157-agx-idle-off-fix.patch` (2026-12-14): the GPU firmware's idle power-off is on by
+  default. After the first power-off the firmware recomputed its power limit as 0 (the override field was
+  not set), duty-cycled the GPU at every frame and preempted geometry jobs whose restore faulted; the patch
+  sets the override and turns geometry-job preemption off. Built in the author's working tree and run on
+  the device: 800 idle on/off cycles without a GPU halt, glmark2 unchanged against the GPU kept on, the
+  regression set passed (60 GPU switches, 7 picture cycles, 8 sleep cycles), sleep power 681 and 636 mW over
+  300 s (before: 727 mW). The from-scratch build of this repository was not repeated.

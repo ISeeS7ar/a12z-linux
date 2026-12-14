@@ -21,14 +21,13 @@ tethered: every boot goes through DFU and a boot ROM exploit run from an RP2350 
 | Sensors | Through Apple's AOP (always-on processor) firmware, loaded by the kernel: accelerometer and gyroscope (auto-rotation), two ambient light sensors (auto-brightness), compass, barometer; SoC temperatures |
 | Buttons | Side button (screen off/on, sleep), volume buttons |
 | Power | CPU frequency scaling, cpuidle, battery and charging status, RTC |
-| Sleep | s2idle at about 0.77 W, wake by the side button; panel and display chain powered down while the screen is off |
+| Sleep | s2idle at about 0.65 W, wake by the side button; panel and display chain powered down while the screen is off, GPU powered down by its firmware when idle |
 
 ## What does not work
 
 - Cameras, Face ID, Apple Pencil, Smart Connector, cellular, GPS, proximity sensor.
 - AV1 hardware decoding.
 - Wake from sleep by touch, RTC alarm or cable.
-- The GPU stays powered while idle (the firmware's idle power-off faults), costing about 45 mW in sleep.
 - Occasionally a red picture after switching the screen off and on very quickly; only a reboot helps.
 - The boot is tethered and the exploit does not succeed on every attempt (about 60 % per try on the author's setup).
 - Deep sleep (suspend to RAM) and hibernation.
