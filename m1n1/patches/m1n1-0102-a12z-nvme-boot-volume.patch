@@ -1,0 +1,101 @@
+diff --git a/rust/src/chainload.rs b/rust/src/chainload.rs
+index e945dcf..f39718b 100644
+--- a/rust/src/chainload.rs
++++ b/rust/src/chainload.rs
+@@ -81,23 +81,37 @@ fn load_image(spec: &str, show_menu: bool) -> Result<Vec<u8>, Error> {
+ 
+     let mut args = spec.split(';');
+ 
+-    let uuid = Uuid::parse_str(args.next().ok_or(Error::BadArgs)?).or(Err(Error::BadArgs))?;
++    let first = args.next().ok_or(Error::BadArgs)?;
+     let path = args.next().ok_or(Error::BadArgs)?;
+ 
+-    let part = {
+-        let storage = storage::MainStorage::new(0);
+-        let mut pt = gpt::GPT::new(storage)?;
+-
+-        //println!("Partitions:");
+-        //pt.dump();
+-
+-        println!("Searching for partition UUID: {}", uuid);
+-        pt.find_by_partuuid(uuid)?.ok_or(Error::PartitionNotFound)?
++    // "a12z:<lba>" names a FAT volume at a fixed 4K block of the main
++    // storage, for devices whose NVMe has no partition to spare: the volume
++    // lives in a preallocated file of another filesystem. Storage is read
++    // only here, so a stale block number can do no harm, but it must not boot
++    // whatever happens to be there: the volume label has to match.
++    let offset = if let Some(lba) = first.strip_prefix("a12z:") {
++        let lba: u64 = lba.parse().or(Err(Error::BadArgs))?;
++        let mut storage = storage::MainStorage::new(lba);
++        let mut bs = [0u8; 64];
++        storage.read_exact(&mut bs).or(Err(Error::Unknown))?;
++        if &bs[43..51] != b"A12ZBOOT" {
++            println!("Volume at block {} is not labelled A12ZBOOT", lba);
++            return Err(Error::PartitionNotFound);
++        }
++        lba
++    } else {
++        let uuid = Uuid::parse_str(first).or(Err(Error::BadArgs))?;
++        let part = {
++            let storage = storage::MainStorage::new(0);
++            let mut pt = gpt::GPT::new(storage)?;
++
++            println!("Searching for partition UUID: {}", uuid);
++            pt.find_by_partuuid(uuid)?.ok_or(Error::PartitionNotFound)?
++        };
++        part.get_starting_lba()
+     };
+ 
+-    let offset = part.get_starting_lba();
+-
+-    println!("Partition offset: {}", offset);
++    println!("Volume offset: {}", offset);
+ 
+     let storage = storage::MainStorage::new(offset);
+     let opts = FsOptions::new().update_accessed_date(false);
+diff --git a/src/payload.c b/src/payload.c
+index 5b1547f..8600c54 100644
+--- a/src/payload.c
++++ b/src/payload.c
+@@ -9,11 +9,14 @@
+ #include "chainload.h"
+ #include "cpufreq.h"
+ #include "display.h"
++#include "fb.h"
+ #include "heapblock.h"
+ #include "kboot.h"
+ #include "mitigations.h"
+ #include "smp.h"
++#include "soc.h"
+ #include "utils.h"
++#include "wdt.h"
+ 
+ #include "libfdt/libfdt.h"
+ #include "minilzlib/minlzma.h"
+@@ -310,7 +313,25 @@ int payload_run(void)
+         p = load_one_payload(p, 0);
+ 
+     if (chainload_spec) {
+-        return chainload_load(chainload_spec, chosen, chosen_cnt);
++        /*
++         * A12Z: the next stage comes from the NVMe. If the storage hangs or
++         * nothing bootable is there, fall back to the installed OS instead
++         * of sitting here: the watchdog covers a hang, and a failed load
++         * shows its message for a while and then resets. The next stage's
++         * wdt_disable() stops the watchdog again.
++         */
++        if (chip_id == T8027)
++            wdt_arm(150);
++        int ret = chainload_load(chainload_spec, chosen, chosen_cnt);
++        if (ret < 0 && chip_id == T8027) {
++            fb_set_active(true);
++            printf("Chainload failed, rebooting in 15 s\n");
++            udelay(15000000);
++            wdt_reboot();
++            while (1)
++                ;
++        }
++        return ret;
+     }
+ 
+     if (kernel && fdt) {

@@ -38,6 +38,9 @@ These come from failures on the author's device. Follow them.
 | GPU crashes with an SError in Linux | Wrong GPU firmware: it must be `armfw_g11g.im4p` from **20G81** (iPadOS 16.6.1); 18.x and 27.x firmware crash. |
 | `A12Z_UP initramfs` | Linux runs but did not switch to the root image (missing APFS volume/root image, or the switch was aborted). Use the USB console. |
 | `A12Z_DOWN` but the screen shows Linux | ssh not reachable: Wi-Fi firmware missing, changed DHCP address, or no key login. Use the USB console (`/dev/cu.usbmodema12z_dwc21`, `scripts/boot/acmslow.py`). |
+| Stick firmware: `2e8a:4747` appears right after the green LED | Normal: after `bootx` the passthrough shows its status device until Linux brings USB up. |
+| Stick firmware: m1n1 prints "Chainload failed", iPadOS starts 15 s later | No `A12ZBOOT` volume at the block the first stage was built with, or no `.bin` on it. See [08-stick.md](08-stick.md#85-if-it-does-not-boot). |
+| `picotool info`: "Block loop is not valid", the AutoDFU runner says "did not enter BOOTSEL" | A smaller firmware was loaded over the 2 MB stick firmware. `picotool erase`, then load again. |
 | Linux crashed and is frozen | With `panic=0` it stays hung. Force restart the iPad. |
 | The board does not answer `picotool` | If it shows `2e8a:4747` or a proxied `05ac:12xx`, the vendor request `0x40/0x48/0x3838/0x3838` puts it into BOOTSEL (the AutoDFU runner does this). Otherwise hold BOOTSEL while plugging it in. A passthrough board without an iPad reboots into BOOTSEL by itself after 420 s. |
 | The battery runs down during long sessions | The rig only supplies about 0.5 A. Charge between sessions. |

@@ -28,11 +28,11 @@ make RELEASE=1 CHAINLOADING=1 USE_CLANG=1 BUILDSTD=1 ARCH=aarch64-none-elf -j"${
 
 O=$OUT_DIR/m1n1
 rm -rf "$O" && mkdir -p "$O"
-for f in m1n1-idevice.macho monitor-stub.macho; do
+for f in m1n1-idevice.macho m1n1.bin monitor-stub.macho; do
 	[ -f "build/$f" ] || die "m1n1 build did not produce build/$f"
 	cp "build/$f" "$O/$f"
 done
 git -c safe.directory='*' -C "$BUILD_DIR/m1n1" rev-parse HEAD > "$O/m1n1.base"
 cp .a12z-patches "$O/patch-stack.sha256"
-(cd "$O" && sha256 m1n1-idevice.macho monitor-stub.macho)
+(cd "$O" && sha256 m1n1-idevice.macho m1n1.bin monitor-stub.macho)
 log "m1n1 done"

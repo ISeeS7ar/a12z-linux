@@ -46,6 +46,14 @@ Legend:
 | TSS stub (`make-ticket.sh stub`) | tested | run on 2026-12-12 (78 files) |
 | Ticket fetch (`idevicerestore -t`) | tested once (RUN495) | needs Apple to sign 24B156; idevicerestore build dependencies not recorded |
 | Boot set assembly (copying iBSS/DT/trustcache into a set) | tested | `scripts/build/pack.sh` takes the fetched iBSS and DeviceTree by itself; that set was booted |
+| First-stage m1n1 loading stage 2 from the boot volume (`chainload=a12z:<block>;*`) | tested | 2026-12-14, every boot since; with a real LZSS kernelcache and with the literal-only container |
+| m1n1 patch `0102` in a clean `deps.sh` + `build-m1n1.sh` build | cleaned, not run | the author's tree carries the same two changed files; the patch file is the diff of the fork commit |
+| `pack.sh`: `stage2.bin`, `kernelcache-stage1.img4`, `lzss-literal.py` | cleaned, not run | the tested files were made with the same commands by hand; the multiple-of-64 retry for stage 1 was never needed |
+| Boot volume scripts (`a12z-boot-setup`, `a12z-boot-lba`, `a12z-kernel-install`) | tested | on the author's device; the file was created before the script existed, so the script's create branch ran only up to "exists" |
+| m1n1 boot menu (volume down), fallback on an empty boot volume, watchdog after a hang | derived, not run | |
+| Stick firmware with AutoDFU (`USBLITER8_STICK_PD=1`) | tested | 6 of 6 boots on the rig, one of them on the firmware's second attempt; 109 to 113 s from board start to ssh |
+| Stick firmware without AutoDFU | tested once | DFU was entered by the rig's AutoDFU firmware, not by buttons |
+| `scripts/boot/stick-images.sh` | cleaned, not run | the author copied the same six files by hand |
 
 ## Sources that disagree, and what was chosen
 

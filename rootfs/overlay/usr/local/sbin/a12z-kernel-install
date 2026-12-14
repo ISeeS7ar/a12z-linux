@@ -1,0 +1,22 @@
+#!/bin/sh
+# Install a kernel set (stage2.bin from pack.sh) on the boot volume. The first-stage
+# m1n1 boots the newest .bin there; holding volume down at boot opens its menu.
+#   a12z-kernel-install <stage2.bin> [name]
+# Keeps the three newest sets. Refuses if the boot image moved on the NVMe, because
+# the stick's first stage would then no longer find it.
+set -e
+SRC=$1
+NAME=${2:-a12z-$(date +%Y%m%d-%H%M%S)}
+[ -s "$SRC" ] || { echo "usage: a12z-kernel-install <stage2.bin> [name]" >&2; exit 1; }
+mountpoint -q /boot || mount /boot
+NOW=$(a12z-boot-lba /a12z-boot.img)
+[ "$NOW" = "$(cat /etc/a12z-boot.lba)" ] || {
+	echo "/a12z-boot.img is at block $NOW, not $(cat /etc/a12z-boot.lba): rebuild the stick image" >&2; exit 1; }
+cp "$SRC" /boot/$NAME.tmp
+sync
+cmp "$SRC" /boot/$NAME.tmp
+mv /boot/$NAME.tmp /boot/$NAME.bin
+ls -t /boot/*.bin | tail -n +4 | while read old; do rm -f "$old"; done
+sync
+echo "installed /boot/$NAME.bin"
+ls -l /boot

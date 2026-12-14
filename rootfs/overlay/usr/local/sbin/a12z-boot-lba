@@ -1,0 +1,19 @@
+#!/bin/sh
+# Print the 4 KiB block on nvme0n1 where /a12z-boot.img starts, or fail if the file
+# is not one contiguous run there. The first-stage m1n1 on the boot stick reads the
+# FAT volume in this file straight from that block (chainload=a12z:<block>;*).
+# The root is a dm-linear device over nvme0n1 (a12z-root), so: file extent in the
+# ext4 -> sector in a12z-root -> sector on nvme0n1.
+set -e
+IMG=${1:-/a12z-boot.img}
+set -- $(filefrag -b4096 -v "$IMG" | awk '$1 ~ /^[0-9]+:$/ {n++; gsub(/\.\./," "); gsub(/:/," "); start=$4; len=$6} END {print n+0, start, len}')
+[ "$1" = 1 ] || { echo "$IMG has $1 extents, need exactly 1" >&2; exit 1; }
+START=$(( $2 * 8 )); END=$(( ($2 + $3) * 8 ))
+dmsetup table a12z-root | awk -v s=$START -v e=$END '
+	$3 == "linear" && $1 <= s && $1 + $2 > s {
+		if ($1 + $2 < e) { print "boot image crosses a root extent" > "/dev/stderr"; exit 1 }
+		lba = ($5 + (s - $1)) / 8
+		if (lba != int(lba)) { print "not 4 KiB aligned" > "/dev/stderr"; exit 1 }
+		printf "%d\n", lba; found = 1
+	}
+	END { if (!found) exit 1 }'

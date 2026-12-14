@@ -195,7 +195,8 @@ Runs in `a12z-builder`, in `build/m1n1`:
     make RELEASE=1 CHAINLOADING=1 USE_CLANG=1 BUILDSTD=1 ARCH=aarch64-none-elf
 
 and copies `build/m1n1-idevice.macho` (the payload iBoot boots as a kernelcache; it must be a
-Mach-O) and `build/monitor-stub.macho` (packed into the IMG4 with `--extra`) to `out/m1n1/`. This
+Mach-O), `build/m1n1.bin` (the raw image a first-stage m1n1 chainloads, [08-stick.md](08-stick.md))
+and `build/monitor-stub.macho` (packed into the IMG4 with `--extra`) to `out/m1n1/`. This
 is exactly the invocation that built the m1n1 the author booted on 2026-12-12; no extra flags. The
 script refuses to build if `m1n1/patches` changed since `deps.sh` patched the tree.
 
@@ -247,7 +248,14 @@ Steps:
    error is "Kernelcache image not valid"). If that happens, `pack.sh` appends a blank to the
    boot arguments and packs again until the size is not a multiple of 64. This is the author's
    workaround and is kept as is.
-5. Copies `iBSS.patched.raw`, `devicetree.img4`, `trustcache.img4` and `kernelcache.img4` to
+5. Writes `stage2.bin` (`m1n1.bin` + the same payload as in step 3) for the boot volume on the
+   iPad. With `A12Z_BOOT_LBA=<block>` it also writes `kernelcache-stage1.img4`: a m1n1 with the
+   line `chainload=a12z:<block>;*`, wrapped by `lzss-literal.py` in an LZSS container that holds
+   literals only (iBoot unpacks it as usual, and xz shrinks it to 266 KB for the board's flash;
+   real LZSS output would stay at 340 KB). The same multiple-of-64 rule applies; here a blank
+   line behind the variable changes the size (that retry was not exercised). See
+   [08-stick.md](08-stick.md).
+6. Copies `iBSS.patched.raw`, `devicetree.img4`, `trustcache.img4` and `kernelcache.img4` to
    `out/boot/<BOOTSET>/` and writes `BOOTARGS.txt`, `SHA256SUMS` and `BUILDINFO.txt` there.
 
 Packing takes seconds. To regenerate the one-time images (for example to switch the DeviceTree),

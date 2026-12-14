@@ -72,7 +72,9 @@ whatever the USB-A port provides.
 The WS2812 LED shows the exploit phase as in upstream usbliter8 (RGB board): blinking orange while the
 board boots (about 2 s), steady orange idle/waiting, blue exploit running, green exploit succeeded,
 red exploit failed. After the exploit the passthrough part itself keeps the LED as it is ("runs dark").
-The authoritative signal is what the computer sees on USB (section 1.2).
+The authoritative signal is what the computer sees on USB (section 1.2). In stick mode
+([08-stick.md](08-stick.md)) there are three more states: magenta AutoDFU, cyan blinking while the
+images go out, green after `bootx`.
 
 ## 1.4 Wiring rules that still apply
 

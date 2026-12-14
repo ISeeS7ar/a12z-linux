@@ -41,6 +41,7 @@ diffutils
 dmidecode
 dmsetup
 dpkg
+dosfstools
 e2fsprogs
 evtest
 fastfetch

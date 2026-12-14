@@ -57,10 +57,13 @@ Read this before you start.
                                                         │
                     GPU and SIO firmware, signed for your device by Apple, loaded by iBoot
 
+The images come either from a computer on every boot, or, once set up, from the board's own flash
+and the iPad's NVMe ([docs/08-stick.md](docs/08-stick.md)).
+
 | Repository | Content |
 |---|---|
 | this one | patch stacks, device tree, build, firmware, install and boot scripts, documentation |
-| `Pauli1Go/usbliter8-t8027` | exploit firmware for the RP2350 (fork of burnegg's T8027 port of usbliter8) |
+| `Pauli1Go/usbliter8-t8027` | exploit firmware for the RP2350 (fork of burnegg's T8027 port of usbliter8), with the stick mode that boots without a computer |
 | `Pauli1Go/HoolockLinux`, branch `a12z` | the kernel patch stack as commits, for reading (fork of HoolockLinux/linux) |
 | `Pauli1Go/m1n1`, branch `a12z` | the m1n1 patch stack as commits (fork of HoolockLinux/m1n1) |
 | `Pauli1Go/a12z-autodfu` | optional: firmware for an automated rig that enters DFU over USB-PD |
@@ -78,7 +81,9 @@ Work through the documents in order.
 4. [Building](docs/04-building.md): kernel, m1n1, initramfs, Mesa, boot images.
 5. [Storage](docs/05-storage.md): create the Linux volume and write the root file system.
 6. [Root file system](docs/06-rootfs.md): build and configure Debian.
-7. [Booting](docs/07-booting.md): DFU, exploit, boot.
+7. [Booting](docs/07-booting.md): DFU, exploit, boot, with the computer sending the images.
+8. [Booting without a computer](docs/08-stick.md): kernel sets on the iPad's NVMe, the rest in the
+   board's flash. Optional, and needs 1 to 7 first.
 
 [Troubleshooting](docs/troubleshooting.md) · [Automated rig](docs/appendix-autodfu-rig.md) ·
 [Firmware directory layout](docs/fw-dir-layout.md)

@@ -6,6 +6,12 @@ with Apple's USB-PD vendor message (the "AutoDFU" VDM). Together with a watchdog
 host scripts that re-flash the board per attempt, a complete reboot into Linux needs no hand on the
 iPad. You do not need any of this for the simple flow in [07-booting.md](07-booting.md).
 
+Since 2026-12-14 one firmware can do all of it: the stick mode of `usbliter8-t8027` built with
+`-DUSBLITER8_STICK_PD=1` contains the AutoDFU sequence, the exploit and the boot images, and the
+computer is only needed to load it ([08-stick.md](08-stick.md)). It sends the AutoDFU request on
+every start of the board. The two-firmware flow below is the older one and still works; it is the
+one to use while the boot volume on the iPad does not exist yet.
+
 Two RP2350 firmwares are used alternately on the one board:
 
 1. **AutoDFU wrapper** (`a12z-autodfu` repository, `rp2350_pd.uf2`): 5 V/500 mA PD contract, then the

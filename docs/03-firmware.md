@@ -42,6 +42,10 @@ Consequence for the manual flow: the iPad must already be **in DFU** when the fi
 If it first sees a normally booting iPad, it switches to plain passthrough and will not exploit a later DFU
 until the board is restarted.
 
+A build with `-DUSBLITER8_STICK=1` additionally boots the iPad from images in its own flash after
+the exploit, see [08-stick.md](08-stick.md) and the firmware's README. Without that option the
+firmware behaves as described here.
+
 ### Build options
 
 The author's working image was configured with exactly this (recorded command line; the image is

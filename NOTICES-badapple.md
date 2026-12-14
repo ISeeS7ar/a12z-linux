@@ -27,3 +27,8 @@ the A12 added.
 The older Trussh/usbliter8 has no license file, so nothing is taken from it.
 The order `tools/iboot-boot.sh` sends images in comes from
 HoolockLinux/remote_boot (BSD-3-Clause).
+
+The stick mode of the exploit firmware (repository `usbliter8-t8027`) takes `boot.c` and the
+xz-embedded decoder from germin8 (kiki, MIT); its licence file is in that repository.
+`scripts/build/lzss-literal.py` writes Apple's `complzss` container from its public description;
+no code is copied.

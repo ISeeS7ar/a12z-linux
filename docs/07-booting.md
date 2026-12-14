@@ -1,5 +1,9 @@
 # 7. Booting Linux (manual DFU, plain RP2350 board)
 
+This is the flow in which a computer sends all images on every boot. It is also the first boot of
+a new installation and the fallback. Once it works, [08-stick.md](08-stick.md) moves the images
+into the board's flash and onto the iPad, and no computer is needed any more.
+
 > **Status:** `scripts/boot/boot.sh` has been run on the author's device from the pwned DFU onwards
 > (iBSS upload, images, GPU/SIO firmware, `bootx`, ssh check): it booted Linux on the first try. What
 > has **not** been tested is how you get there without the author's automated rig

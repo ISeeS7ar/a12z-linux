@@ -1,0 +1,28 @@
+#!/bin/sh
+# One-time setup of the boot volume for the NVMe boot: a 64 MiB file in the root
+# filesystem holding a FAT16 volume "A12ZBOOT", mounted at /boot. The kernel sets
+# (stage-2 files) live there, and the first-stage m1n1 reads them from the raw NVMe
+# blocks of this file. Nothing here writes to APFS.
+#   a12z-boot-setup [size-MiB]
+set -e
+IMG=/a12z-boot.img
+SIZE=${1:-64}
+[ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 1; }
+command -v mkfs.vfat >/dev/null || { echo "install dosfstools first" >&2; exit 1; }
+if [ -e $IMG ]; then
+	echo "$IMG exists, leaving it alone"
+else
+	fallocate -l ${SIZE}M $IMG
+	# fallocate leaves the blocks unwritten: write them once, so later writes
+	# through the loop device stay in place
+	dd if=/dev/zero of=$IMG bs=1M count=$SIZE conv=notrunc,fsync status=none
+	mkfs.vfat -F 16 -n A12ZBOOT $IMG >/dev/null
+	sync
+fi
+LBA=$(a12z-boot-lba $IMG)
+echo "$LBA" > /etc/a12z-boot.lba
+grep -q "^$IMG " /etc/fstab || echo "$IMG /boot vfat loop,noatime,flush,umask=022,nofail 0 2" >> /etc/fstab
+mkdir -p /boot
+mountpoint -q /boot || mount /boot
+echo "boot volume ready: $IMG, mounted at /boot, block $LBA (also in /etc/a12z-boot.lba)"
+echo "give this block to pack.sh (A12Z_BOOT_LBA) when building the stick's first-stage kernelcache"

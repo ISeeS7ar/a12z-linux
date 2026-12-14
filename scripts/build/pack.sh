@@ -10,8 +10,17 @@
 # manifest 0x8015.im4m) of: m1n1-idevice.macho + "chosen.bootargs=..." line +
 # DTB + Image.gz + initramfs.gz.
 #
+# For the boot from the NVMe (docs/08-stick.md) it also writes:
+#   stage2.bin               m1n1.bin + the same payload: the file that goes on the
+#                            iPad's boot volume (a12z-kernel-install)
+#   kernelcache-stage1.img4  only with A12Z_BOOT_LBA: a small m1n1 that loads the
+#                            newest stage 2 from that boot volume. Its payload is
+#                            an LZSS container with literals only (lzss-literal.py),
+#                            which iBoot unpacks as usual and xz packs well for
+#                            the board's flash.
+#
 # Output: out/boot/$BOOTSET/{iBSS.patched.raw,devicetree.img4,trustcache.img4,
-#         kernelcache.img4,BOOTARGS.txt,SHA256SUMS,BUILDINFO.txt}
+#         kernelcache.img4,stage2.bin,BOOTARGS.txt,SHA256SUMS,BUILDINFO.txt}
 #
 # Variables:
 #   BOOTSET         name of the boot set directory (default: a12z)
@@ -20,6 +29,8 @@
 #                   $FW_DIR/out/iBSS.patched.raw (fetch-firmware.sh) exists
 #   DT_IM4P         DeviceTree.j417ap.im4p (24B156 or 22G100, both boot); needed
 #                   only until out/boot/common/devicetree.img4 exists
+#   A12Z_BOOT_LBA   4 KiB block of the boot volume on the iPad's NVMe, as printed by
+#                   a12z-boot-setup there (/etc/a12z-boot.lba); device-bound
 #   BOOTARGS        replaces the default kernel command line below
 #   SPEAKERS=1      append snd_soc_j417.unsafe_speakers=1 (default: off, see
 #                   docs/04-building.md: the driver has no speaker protection)
@@ -57,7 +68,7 @@ S=$OUT_DIR/boot/$BOOTSET
 
 command -v "$IPSW" >/dev/null || die "ipsw (github.com/blacktop/ipsw) is required on the host"
 command -v "$PYTHON" >/dev/null || die "$PYTHON is required on the host"
-for f in "$OUT_DIR/kernel/Image.gz" "$OUT_DIR/m1n1/m1n1-idevice.macho" "$OUT_DIR/m1n1/monitor-stub.macho" "$IM4M" \
+for f in "$OUT_DIR/kernel/Image.gz" "$OUT_DIR/m1n1/m1n1-idevice.macho" "$OUT_DIR/m1n1/m1n1.bin" "$OUT_DIR/m1n1/monitor-stub.macho" "$IM4M" \
 	"$BA/tools/iboot-image4-patch.py"; do
 	[ -f "$f" ] || die "missing $f (run deps.sh, build-kernel.sh and build-m1n1.sh first)"
 done
@@ -110,9 +121,35 @@ while [ $(( $(wc -c < "$W/kernelcache.img4") % 64 )) = 0 ]; do
 	kernelcache
 done
 
+# stage 2 for the boot volume: chainloading jumps to the raw m1n1, not the Mach-O
+{ cat "$OUT_DIR/m1n1/m1n1.bin"; echo "chosen.bootargs=$BOOTARGS"; \
+  cat "$DTB" "$OUT_DIR/kernel/Image.gz" "$INITRAMFS"; } > "$S/stage2.bin"
+# stage 1 for the stick or for the computer, if the block of the boot volume is known
+rm -f "$S/kernelcache-stage1.img4"
+if [ -n "${A12Z_BOOT_LBA:-}" ]; then
+	case $A12Z_BOOT_LBA in *[!0-9]*) die "A12Z_BOOT_LBA must be a block number" ;; esac
+	{ cat "$OUT_DIR/m1n1/m1n1-idevice.macho"; echo "chainload=a12z:$A12Z_BOOT_LBA;*"; } > "$W/m1n1-stage1.macho"
+	stage1() {
+		"$PYTHON" "$(dirname "$0")/lzss-literal.py" "$W/m1n1-stage1.macho" "$OUT_DIR/m1n1/monitor-stub.macho" "$W/stage1.complzss"
+		rm -f "$S/kernelcache-stage1.img4"
+		"$IPSW" img4 create --input "$W/stage1.complzss" --type rkrn --im4m "$IM4M" --output "$S/kernelcache-stage1.img4"
+	}
+	stage1
+	# same rule as above: not a multiple of 64 bytes. A blank line behind the
+	# variable changes the size and is no variable to m1n1.
+	tries=0
+	while [ $(( $(wc -c < "$S/kernelcache-stage1.img4") % 64 )) = 0 ]; do
+		tries=$((tries + 1))
+		[ $tries -le 16 ] || die "stage 1 size stays a multiple of 64"
+		printf '\n' >> "$W/m1n1-stage1.macho"
+		stage1
+	done
+fi
+
 cp "$C/iBSS.patched.raw" "$C/devicetree.img4" "$C/trustcache.img4" "$W/kernelcache.img4" "$S/"
 echo "$BOOTARGS" > "$S/BOOTARGS.txt"
-(cd "$S" && sha256 devicetree.img4 iBSS.patched.raw kernelcache.img4 trustcache.img4 > SHA256SUMS)
+(cd "$S" && sha256 devicetree.img4 iBSS.patched.raw kernelcache.img4 trustcache.img4 stage2.bin \
+	$([ -f kernelcache-stage1.img4 ] && echo kernelcache-stage1.img4) > SHA256SUMS)
 
 # what went into this set
 {

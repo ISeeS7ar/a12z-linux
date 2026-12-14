@@ -75,6 +75,9 @@ inst 755 usr/lib/systemd/system-sleep/a12z
 inst 755 usr/local/bin/a12z-gpu-thermal.py
 inst 755 usr/local/bin/a12z-input-boost.py
 inst 755 usr/local/bin/a12z-powerkey.py
+inst 755 usr/local/sbin/a12z-boot-lba
+inst 755 usr/local/sbin/a12z-boot-setup
+inst 755 usr/local/sbin/a12z-kernel-install
 inst 755 usr/local/sbin/a12z-udc-guard
 inst 755 usr/local/sbin/a12z-usb-role
 inst 755 usr/local/sbin/j417-rotate.py
