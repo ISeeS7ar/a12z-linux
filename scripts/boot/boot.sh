@@ -10,10 +10,10 @@
 #   1. waits up to 120 s for 05ac:1227 "PWND:[usbliter8]" (or 2e8a:4747 = failed)
 #   2. uploads iBSS.patched.raw by DFU and starts it, waits up to 45 s for
 #      iBSS recovery (05ac:1281)
-#   3. irecovery: devicetree.img4 + "devicetree", trustcache.img4 + "firmware",
-#      kernelcache.img4 (upload only)
-#   4. runs HOLDCMD (default hold-gfx-sio.sh: GPU + SIO firmware, kernelcache again)
-#   5. irecovery -c bootx
+#   3. irecovery: devicetree.img4 + "devicetree", trustcache.img4 + "firmware"
+#   4. runs HOLDCMD (default hold-gfx-sio.sh: GPU + SIO firmware)
+#   5. kernelcache.img4 (upload), irecovery -c bootx. The kernelcache goes last:
+#      a firmware upload overwrites iBoot's load buffer.
 #   6. polls ssh (SSH_TARGET) every 2 s up to 90 times and prints check-command's
 #      output (default "uptime"); exits 0 "A12Z_UP ssh", 3 "A12Z_UP initramfs",
 #      1 "A12Z_DOWN" (also for other failures), 4 exploit failed
@@ -83,11 +83,10 @@ if [ -f "$BD/iBEC.img4" ]; then
 	wait_mode Recovery 60 || { echo "IBEC-NO-RECOVERY"; exit 1; }
 fi
 
-# 3: devicetree, empty trustcache, (ramdisk), kernelcache
+# 3: devicetree, empty trustcache, (ramdisk)
 send "$BD/devicetree.img4"; cmd devicetree
 send "$BD/trustcache.img4"; cmd firmware
 if [ -f "$BD/ramdisk.img4" ]; then send "$BD/ramdisk.img4"; cmd ramdisk; fi
-send "$BD/kernelcache.img4"
 ts "bootx_hold"
 
 # 4: hold step
@@ -97,7 +96,8 @@ if [ -n "${HOLDCMD:-}" ]; then
 	echo "HOLDCMD rc=$rc"
 fi
 
-# 5: bootx
+# 5: kernelcache (after the firmware, which would overwrite it), bootx
+send "$BD/kernelcache.img4"
 rc=0; "$IRECOVERY" -c bootx || rc=$?
 echo "BOOTX rc=$rc"
 

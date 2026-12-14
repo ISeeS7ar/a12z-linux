@@ -19,9 +19,14 @@ mkdir -p /dev/pts && mount -t devpts devpts /dev/pts
 mount -t tmpfs tmp /tmp
 
 delay=0
+rootwait=10
 for a in $(cat /proc/cmdline); do
-	case "$a" in a12z_reboot=*) delay=${a#a12z_reboot=} ;; esac
+	case "$a" in
+	a12z_reboot=*) delay=${a#a12z_reboot=} ;;
+	a12z_root_wait=*) rootwait=${a#a12z_root_wait=} ;;
+	esac
 done
+[ "$rootwait" -ge 0 ] 2>/dev/null || rootwait=10
 
 mk_gadget() {
 	# $1 name, $2 product id, $3 UDC
@@ -136,7 +141,8 @@ console_shell ttyGS0 &
 CS0=$!
 console_shell ttyGS1 &
 CS1=$!
-sleep 3
+# the console needs a moment to bind; not waited for when the root comes at once
+[ "$rootwait" -gt 0 ] && sleep 3
 usb_status
 nvme_status
 grep -E "dwc|usb|25d" /proc/interrupts
@@ -146,7 +152,8 @@ echo
 # Debian root in a12z-root.img (APFS volume "Linux"), mapped with dm-linear
 # over the physical extents macOS reported. a12z-dmlinear refuses the map
 # unless the extent list's store size and ext4 identity check out. Off with
-# a12z_root=0 or `touch /tmp/noroot` on the ACM console within 10 s.
+# a12z_root=0, or `touch /tmp/noroot` on the ACM console within the wait
+# a12z_root_wait=<s> (default 10; 0 = switch at once, RUN538).
 # On any failure the initramfs stays up as before.
 switch_to_root() {
 	ext=/etc/a12z-root.extents
@@ -154,7 +161,7 @@ switch_to_root() {
 	for a in $(cat /proc/cmdline); do
 		case "$a" in a12z_root=0) echo "A12Z: a12z_root=0"; return 1 ;; esac
 	done
-	i=10
+	i=$rootwait
 	while [ $i -gt 0 ]; do
 		[ -e /tmp/noroot ] && { echo "A12Z: /tmp/noroot, staying in initramfs"; return 1; }
 		echo "A12Z: switching to the Debian root in $i s (touch /tmp/noroot to stop)"

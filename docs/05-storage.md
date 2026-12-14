@@ -226,7 +226,8 @@ offsets of your iPad. Never publish or commit them.
 Boot normally (without `a12z_root=0`). `/init`:
 
 1. Waits 10 s; `touch /tmp/noroot` on the ACM console, or the boot argument `a12z_root=0`, keeps it
-   in the initramfs.
+   in the initramfs. `a12z_root_wait=<s>` changes the wait; `a12z_root_wait=0` switches at once
+   (only `a12z_root=0` then stops it). Keep the default for the first boot.
 2. Tries the base offset 0 (whole disk) and the start and size of every `nvme0n1p*` partition as
    candidates for where the APFS physical store begins.
 3. Runs `a12z-dmlinear a12z-root /dev/nvme0n1 /etc/a12z-root.extents <candidates>`, which accepts a

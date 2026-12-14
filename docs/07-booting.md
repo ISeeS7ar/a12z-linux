@@ -105,7 +105,6 @@ Expected output (abridged; times from the author's logs for the same steps):
 [..] send trustcache.img4 rc=0
 [..] cmd firmware rc=0
 [..] mode after firmware: Recovery
-[..] send kernelcache.img4 rc=0                          (14.5 MB, ~57 s)
 [..] bootx_hold
 HOLDCMD start
 idevicerestore rc=0                                       (first boot only: ticket)
@@ -113,8 +112,8 @@ gfx send rc=0
 gfx firmware rc=0
 send rc=0
 firmware rc=0
-kernelcache re-upload rc=0                               (~1 min for the hold step)
-HOLDCMD rc=0
+HOLDCMD rc=0                                              (a few seconds)
+[..] send kernelcache.img4 rc=0                          (15 MB, ~59 s)
 BOOTX rc=0
 [..] ssh up
  <uptime output>
@@ -129,13 +128,15 @@ What happens:
    error; that is expected.
 2. Up to 45 s for iBSS recovery (`05ac:1281`).
 3. `irecovery -f devicetree.img4` + `-c devicetree`, `-f trustcache.img4` + `-c firmware`, after each command a
-   check that iBoot is still in Recovery; then `-f kernelcache.img4`.
+   check that iBoot is still in Recovery.
 4. Hold step `scripts/boot/hold-gfx-sio.sh`: on the first boot it fetches your APTicket from Apple
    ([03-firmware.md](03-firmware.md#33-per-device-apticket)); then GPU firmware (20G81) and SIO firmware
-   (24B156) as personalised IMG4s, each with `-c firmware`, and finally the kernelcache **again** (each
-   firmware upload replaces iBoot's load buffer; without the re-upload `bootx` does nothing and the iPad
-   stays in recovery with the backlight on).
-5. `irecovery -c bootx`: m1n1 starts, then Linux, the initramfs maps the root image and switches to Debian.
+   (24B156) as personalised IMG4s, each with `-c firmware`. The IMG4s are built again only when the
+   im4p or the ticket changed.
+5. `-f kernelcache.img4`, then `irecovery -c bootx`: m1n1 starts, then Linux, the initramfs maps the root
+   image and switches to Debian. The kernelcache must come after the firmware: each firmware upload
+   replaces iBoot's load buffer, and with an overwritten kernelcache `bootx` does nothing and the iPad
+   stays in recovery with the backlight on.
 6. The script polls ssh every 2 s, up to 90 times. From the 30th poll on, every 10th poll asks the USB
    console whether it is still the initramfs (`A12Z_UP initramfs`, exit 3: Linux runs but did not switch to
    the root file system).
@@ -153,8 +154,8 @@ The rate for DFU entered by buttons is unknown.
   `/dev/cu.usbmodema12z_dwc21` on macOS).
 - The iPad keeps draining its battery slowly on the rig.
 - The root image lives inside an APFS volume: never let Linux write to APFS and never move `a12z-root.img`
-  in iPadOS. Within the first 10 s the root switch can be aborted with `a12z_root=0` or
-  `touch /tmp/noroot` (see the storage docs).
+  in iPadOS. The root switch can be prevented with the boot argument `a12z_root=0`, or within the first
+  10 s with `touch /tmp/noroot`; `a12z_root_wait=0` skips that wait (see the storage docs).
 
 ## 7.3 Booting again
 

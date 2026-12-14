@@ -33,8 +33,9 @@ container; you never need to enter a container by hand.
 The boot chain these images belong to:
 
 1. the exploit board puts the iPad into pwned DFU and sends the patched iBSS (iPadOS 18.6.2);
-2. iBoot recovery receives `devicetree.img4`, `trustcache.img4` and `kernelcache.img4`, then the
-   personalised GPU and SIO firmware, the kernelcache again, and `bootx`;
+2. iBoot recovery receives `devicetree.img4` and `trustcache.img4`, then the personalised GPU and
+   SIO firmware, then `kernelcache.img4` (last: a firmware upload overwrites iBoot's load buffer)
+   and `bootx`;
 3. the "kernelcache" is m1n1 with the boot arguments, the device tree, `Image.gz` and the
    initramfs appended; m1n1 completes the device tree from Apple's and starts Linux;
 4. the initramfs maps the root image on the internal NVMe with dm-linear and switches to it.

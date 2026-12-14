@@ -33,7 +33,7 @@ These come from failures on the author's device. Follow them.
 | `IBSS-NO-RECOVERY` | The iBSS did not come up within 45 s. Check that the boot set's iBSS is the patched **22G100** one (SHA-256 `c5929850...`). The 24B156 iBSS starts iBoot but never m1n1. |
 | `FELL-OFF-AFTER-devicetree` / `-firmware` | iBoot left recovery after a command; the iPad usually reboots to iPadOS. Wait up to 90 s, then start again from DFU. |
 | Upload of the kernelcache fails with "Kernelcache image not valid" | iBoot rejects a kernelcache whose size is a multiple of 64; repack with one more blank in the bootargs. |
-| After `bootx` the iPad sits in recovery with the backlight on | The kernelcache was not re-sent after the GPU/SIO firmware uploads. Use `hold-gfx-sio.sh` unchanged (it re-sends it last). |
+| After `bootx` the iPad sits in recovery with the backlight on | The kernelcache was sent before the GPU/SIO firmware, which overwrote it. `boot.sh` and `runboot.sh` send it after the hold step; a custom HOLDCMD must not send it earlier. |
 | `no shsh` in the hold step | The TSS request failed: no TSS stub (`scripts/make-ticket.sh stub`), no network, or Apple no longer signs 24B156. Boot without GPU/SIO firmware with `HOLDCMD=` while you investigate. |
 | GPU crashes with an SError in Linux | Wrong GPU firmware: it must be `armfw_g11g.im4p` from **20G81** (iPadOS 16.6.1); 18.x and 27.x firmware crash. |
 | `A12Z_UP initramfs` | Linux runs but did not switch to the root image (missing APFS volume/root image, or the switch was aborted). Use the USB console. |
