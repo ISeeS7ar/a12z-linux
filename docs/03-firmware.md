@@ -1,10 +1,12 @@
 # 3. Firmware: the RP2350 exploit firmware and Apple's firmware
 
-Three things are needed before the first boot:
+Two things are needed before the first boot:
 
 1. the exploit/passthrough firmware for the RP2350 board (you build it),
-2. a handful of Apple files, downloaded by you from Apple's CDN (this repository ships none),
-3. a per-device APTicket, fetched once from Apple's signing server.
+2. a handful of Apple files, downloaded by you from Apple's CDN (this repository ships none).
+
+A per-device APTicket is no longer needed: the kernel loads the GPU and SIO firmware itself
+([3.3](#33-per-device-apticket-optional) describes the older way through iBoot).
 
 ## 3.1 RP2350 exploit + passthrough firmware (`usbliter8-t8027`)
 
@@ -127,11 +129,11 @@ needs converting. Nothing it produces may be committed or redistributed.
 |---|---|---|---|
 | `Firmware/dfu/iBSS.j417.RELEASE.im4p` | **22G100** (iPadOS 18.6.2, iBoot-11881.140.96) | `ipsw download ipsw --device iPad8,9 --version 18.6.2 --pattern '^Firmware/dfu/iBSS.j417.RELEASE.im4p$' -y` | the boot stage. The 24B156 iBSS ("mBoot-20457") never starts m1n1. |
 | `BuildManifest.plist`, `Firmware/all_flash/DeviceTree.j417ap.im4p` | **24B156** (iPadOS 27.2.1) | `ipsw download ipsw --device iPad8,9 --build 24B156 --pattern '^(BuildManifest.plist\|Firmware/all_flash/DeviceTree.j417ap.im4p)$' -y` (originally run with `--latest`, which was 24B156 then) | Apple DeviceTree for the boot set; manifest for the ticket |
-| `Restore.plist`, `Firmware/SmartIOFirmware_ASCv2.im4p` | 24B156 | `ipsw download ipsw --device iPad8,9 --build 24B156 --pattern '^(Restore.plist\|Firmware/SmartIOFirmware_ASCv2.im4p)$' -y` | SIO (audio/SPI DMA coprocessor) firmware, loaded by iBoot in the hold step |
+| `Restore.plist`, `Firmware/SmartIOFirmware_ASCv2.im4p` | 24B156 | `ipsw download ipsw --device iPad8,9 --build 24B156 --pattern '^(Restore.plist\|Firmware/SmartIOFirmware_ASCv2.im4p)$' -y` | SIO (audio/SPI DMA coprocessor) firmware; converted to `sio-t8027.bin`, which the kernel (`apple-sio`) loads itself |
 | `Firmware/J417_Multitouch.im4p` | 24B156 | `ipsw download ipsw --device iPad8,9 --build 24B156 --pattern 'J417_Multitouch' -y` | touch controller op list |
-| `Firmware/AOP/aopfw-ipad8baop.RELEASE.im4p` | 24B156 | `ipsw download ipsw --device iPad8,9 --build 24B156 --pattern '^Firmware/AOP/aopfw-ipad8baop.RELEASE.im4p$' -y` | firmware of the always-on processor (AOP), which owns the motion, light, compass and pressure sensors. Unlike GPU and SIO it is not loaded by iBoot: the kernel loads the extracted Mach-O itself, so it needs no ticket |
+| `Firmware/AOP/aopfw-ipad8baop.RELEASE.im4p` | 24B156 | `ipsw download ipsw --device iPad8,9 --build 24B156 --pattern '^Firmware/AOP/aopfw-ipad8baop.RELEASE.im4p$' -y` | firmware of the always-on processor (AOP), which owns the motion, light, compass and pressure sensors. Like GPU and SIO, the kernel loads the extracted Mach-O itself, so it needs no ticket |
 | `kernelcache.release.ipad8b` | 24B156 | `ipsw download ipsw --device iPad8,9 --build 24B156 --pattern '^kernelcache\.release\.ipad8b$'` | only to extract `com.apple.driver.AppleT8027TypeCPhy` for the USB3 PHY table |
-| `Firmware/agx/armfw_g11g.im4p` | **20G81** (iPadOS 16.6.1) | `ipsw download ipsw --device iPad8,9 --build 20G81 --pattern 'armfw_g11' -y` | GPU firmware, loaded by iBoot in the hold step. The agx driver writes the 16.6.1 init-block format; 18.x and 27.x GPU firmware crash with an SError. |
+| `Firmware/agx/armfw_g11g.im4p` | **20G81** (iPadOS 16.6.1) | `ipsw download ipsw --device iPad8,9 --build 20G81 --pattern 'armfw_g11' -y` | GPU firmware; converted to `agx-g11g-20G81.bin`, which the kernel (`agx`) loads itself. The agx driver writes the 16.6.1 init-block format; 18.x and 27.x GPU firmware crash with an SError. |
 
 Full IPSW URL recorded by the author (alternative source for the 20G81 files, about the whole iPad Pro
 A12X/A12Z 16.6.1 restore image):
@@ -147,9 +149,16 @@ Conversions done by the script (outputs in `$FW_DIR/out/`):
 | `DeviceTree.j417ap.bin` | `ipsw img4 im4p extract` of the 24B156 DeviceTree | `f406adf9...00d6` |
 | `J417_Multitouch.plist`, `j417-mtfw.bin` | `ipsw img4 im4p extract`, then `firmware/mtfw.py <plist> j417-mtfw.bin K1F19,7` (personality = ADT `hid-merge-personality`, 46 ops) | `7db726af...00e9` |
 | `aop-ipad8b.bin` | `ipsw img4 im4p extract` of the AOP firmware (im4p `553b4dbb...4bc6`) | `39bcdea4...64f9` |
+| `agx-g11g-20G81.bin` | `ipsw img4 im4p extract` of `armfw_g11g.im4p` (20G81), then `firmware/coproc.py gpu`: cuts the Mach-O out of the `rkosftab` container | `20ff8ed6...37fb` |
+| `sio-t8027.bin` | `ipsw img4 im4p extract` of `SmartIOFirmware_ASCv2.im4p` (24B156; the payload already is the Mach-O, `firmware/coproc.py sio` only checks it) | `2ff1db55...6b28` |
 | `t8027-usb3-sram.bin` | `ipsw kernel dec <kernelcache>`, `ipsw kernel extract <decompressed> com.apple.driver.AppleT8027TypeCPhy`, `firmware/usb3-sram.py <kext> t8027-usb3-sram.bin` (the script checks both hashes) | checked by `usb3-sram.py` |
 
-The GPU and SIO `.im4p` files are used as they are by `scripts/boot/hold-gfx-sio.sh`.
+`agx-g11g-20G81.bin` and `sio-t8027.bin` go into the initramfs (`/lib/firmware/apple/`). At probe the
+drivers do what iBoot does when a ticket lists the firmware: copy `__TEXT` and `__DATA`, patch the
+`__DATA` address into `__TEXT`, fill the patchbay (stack guard, SoC, revision, ASC bases), set the ASC
+memory window and the boot address register. If iBoot did load the firmware (the register is locked),
+they keep using that. The `.im4p` files themselves are only used by the optional hold step
+(`scripts/boot/hold-gfx-sio.sh`).
 
 ### Which DeviceTree
 
@@ -177,7 +186,11 @@ iPadOS 24B156 system volume, mounted read-only from a booted Linux (`losetup -r`
 installed to `/lib/firmware/brcm/` (rootfs and initramfs). The renaming script used on the iPad is not part
 of the sources. A first boot works without these files (no Wi-Fi; use the USB console).
 
-## 3.3 Per-device APTicket
+## 3.3 Per-device APTicket (optional)
+
+Not needed for a normal boot: the kernel loads the GPU and SIO firmware itself (since 2026-12-14). The
+ticket only matters for the older hold step, where iBoot loads them instead
+(`HOLDCMD=scripts/boot/hold-gfx-sio.sh`), for example to compare the two ways.
 
 iBoot only loads coprocessor firmware (GPU `gfxf`, SIO `siof`) that is listed in a ticket (IM4M). Because the
 iBSS's property callback is patched, the hashes in the ticket do not have to match (a 24B156 ticket loads the
@@ -188,7 +201,7 @@ scripts/make-ticket.sh stub      # once: TSS stub from the 24B156 BuildManifest 
 ```
 
 The fetch itself needs the iPad in (pwned) iBSS recovery, which only happens during a boot. It runs
-automatically on the first boot: `hold-gfx-sio.sh` calls `scripts/make-ticket.sh fetch` when the file
+automatically on the first boot with the hold step: `hold-gfx-sio.sh` calls `scripts/make-ticket.sh fetch` when the file
 `$APTICKET` is missing. That runs, as recorded:
 
 ```sh
@@ -208,5 +221,4 @@ Caveats:
 - **Signing window**: it only works while Apple still signs iPadOS 27.2.1 (24B156) for iPad8,9. When Apple
   stops, this step fails; no replacement is documented. Once fetched, the ticket keeps working for the
   tethered boot.
-- Without a ticket the boot can run without GPU and SIO firmware: set `HOLDCMD=` (empty). The GPU node then
-  stays off and there is no audio.
+- Without a ticket, leave `HOLDCMD` empty (the default): the kernel loads both firmwares.

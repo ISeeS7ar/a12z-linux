@@ -7,6 +7,8 @@
 #   /lib/firmware/apple/j417-mtfw.bin       touch firmware          } only if present
 #   /lib/firmware/apple/t8027-usb3-sram.bin USB3 PHY SRAM table     } in $FW_DIR
 #   /lib/firmware/apple/aop-ipad8b.bin      AOP (sensor) firmware   }
+#   /lib/firmware/apple/agx-g11g-20G81.bin  GPU firmware            }
+#   /lib/firmware/apple/sio-t8027.bin       SIO (audio DMA) firmware}
 #   /lib/firmware/brcm/...                  Wi-Fi/Bluetooth firmware}
 #   /bin/a12z-dmlinear + /etc/a12z-root.extents   only if $FW_DIR/a12z-root.extents exists
 #
@@ -70,6 +72,16 @@ if [ -f "$FW/apple/aop-ipad8b.bin" ]; then
 else
 	echo "note: no apple/aop-ipad8b.bin in FW_DIR, no sensors (see DTS_DEFS=-DA12Z_NO_AOP)" >&2
 fi
+# GPU and SIO firmware: agx and apple-sio load them themselves when iBoot did
+# not (no ticket needed); both drivers are built in and probe before the root
+for f in agx-g11g-20G81.bin:"no GPU" sio-t8027.bin:"no audio"; do
+	if [ -f "$FW/apple/${f%%:*}" ]; then
+		mkdir -p "$R/lib/firmware/apple"
+		install -m 644 "$FW/apple/${f%%:*}" "$R/lib/firmware/apple/${f%%:*}"
+	else
+		echo "note: no apple/${f%%:*} in FW_DIR, ${f#*:} (unless iBoot loads it in a hold step)" >&2
+	fi
+done
 # BCM4378B1 Wi-Fi/Bluetooth firmware (board mulana), renamed for brcmfmac and
 # hci_bcm4377; both drivers are built in
 if [ -d "$FW/brcm" ]; then

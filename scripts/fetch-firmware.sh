@@ -69,6 +69,9 @@ H_AOP_24B156_IM4P=553b4dbb0dace0ba8d24267ae018c6715d07f0cf6bc7d6840ab1ed046a814b
 H_AOP_24B156_BIN=39bcdea4716c4bf00daa78373a27f526b359e4e87a2d34314f28b4fe1d5064f9
 H_KC_24B156=dabc3c6c665909e8b0b91b5553fa8c012d89fc9c9a459d6da03b0e6416a7df24
 H_GFX_20G81=a52ce5f5131f18dca6b382d0f260f73783528f0ba93856723631c79e90969220
+# kernel-loaded Mach-Os (firmware/coproc.py)
+H_AGX_BIN=20ff8ed6c25b07c9286ad70e6b6956032b59f880a00d191a04ae8cdd68d337fb
+H_SIO_BIN=2ff1db553e644db1166e670c92cc4875be201a794e04e1c5577a247bc5496b28
 # The kext and the usb3-sram.bin hashes are checked inside firmware/usb3-sram.py.
 
 log() { echo "== $*"; }
@@ -184,6 +187,15 @@ log "AOP: aopfw-ipad8baop.RELEASE.im4p -> aop-ipad8b.bin (Mach-O, loaded by the 
 [ -f "$OUT/aop-ipad8b.bin" ] || "$IPSW" img4 im4p extract -o "$OUT/aop-ipad8b.bin" "$AOP"
 verify "$OUT/aop-ipad8b.bin" $H_AOP_24B156_BIN
 
+log "GPU/SIO: im4p -> Mach-O (loaded by the kernel itself, no ticket)"
+[ -f "$OUT/armfw_g11g.raw" ] || "$IPSW" img4 im4p extract -o "$OUT/armfw_g11g.raw" "$GFX"
+[ -f "$OUT/SmartIOFirmware_ASCv2.raw" ] || \
+	"$IPSW" img4 im4p extract -o "$OUT/SmartIOFirmware_ASCv2.raw" "$SIO"
+"$PYTHON" "$REPO/firmware/coproc.py" gpu "$OUT/armfw_g11g.raw" "$OUT/agx-g11g-20G81.bin"
+verify "$OUT/agx-g11g-20G81.bin" $H_AGX_BIN
+"$PYTHON" "$REPO/firmware/coproc.py" sio "$OUT/SmartIOFirmware_ASCv2.raw" "$OUT/sio-t8027.bin"
+verify "$OUT/sio-t8027.bin" $H_SIO_BIN
+
 log "USB3 PHY: kernelcache -> com.apple.driver.AppleT8027TypeCPhy -> t8027-usb3-sram.bin"
 KDIR=$FW_DIR/kc-24B156
 mkdir -p "$KDIR"
@@ -204,7 +216,8 @@ fi
 
 # layout the build scripts read (docs/fw-dir-layout.md)
 mkdir -p "$FW_DIR/apple"
-cp "$OUT/j417-mtfw.bin" "$OUT/t8027-usb3-sram.bin" "$OUT/aop-ipad8b.bin" "$FW_DIR/apple/"
+cp "$OUT/j417-mtfw.bin" "$OUT/t8027-usb3-sram.bin" "$OUT/aop-ipad8b.bin" \
+	"$OUT/agx-g11g-20G81.bin" "$OUT/sio-t8027.bin" "$FW_DIR/apple/"
 
 cat <<EOF
 

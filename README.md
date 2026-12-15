@@ -77,7 +77,7 @@ Work through the documents in order.
 
 1. [Hardware](docs/01-rig-hardware.md): an RP2350 board with a USB-A host port and two cables.
 2. [Host setup](docs/02-host-setup.md): tools on the computer (the author uses macOS on Apple Silicon).
-3. [Firmware](docs/03-firmware.md): download and convert the Apple files, get the ticket for your device.
+3. [Firmware](docs/03-firmware.md): download and convert the Apple files (no per-device ticket needed).
 4. [Building](docs/04-building.md): kernel, m1n1, initramfs, Mesa, boot images.
 5. [Storage](docs/05-storage.md): create the Linux volume and write the root file system.
 6. [Root file system](docs/06-rootfs.md): build and configure Debian.
@@ -98,7 +98,9 @@ repository are cleaned-up versions of what was used.
   way was booted on the author's iPad and passed his regression checks; the Mesa libraries came out
   byte-identical to the ones on his device.
 - **Run on the device in this form:** `scripts/boot/boot.sh` from the pwned DFU onwards (iBSS, images,
-  GPU and SIO firmware, `bootx`).
+  GPU and SIO firmware as IMG4s, `bootx`). Since 2026-12-14 the kernel loads the GPU and SIO firmware
+  itself and the default boot has no hold step; that was tested with the author's own boot scripts,
+  not with this repository's `boot.sh` (see `STATUS-boot.md`).
 - **Not run again in this form:** the storage steps (done once, by hand, with the commands the scripts
   contain), writing and booting the freshly built root file system, fetching a new ticket, and getting
   into pwned DFU with a plain board after entering DFU by hand (the author's automated rig does that

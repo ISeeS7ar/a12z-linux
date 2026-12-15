@@ -1,5 +1,6 @@
 #!/bin/bash
-# hold-gfx-sio.sh - the HOLDCMD the author boots with. Runs while the iPad sits in
+# hold-gfx-sio.sh - optional HOLDCMD (the author booted with it until 2026-12-14;
+# now the kernel loads GPU and SIO firmware itself). Runs while the iPad sits in
 # iBSS recovery (05ac:1281), right before the kernelcache upload and bootx:
 #   1. once per device: fetch the personal APTicket (scripts/make-ticket.sh fetch)
 #   2. GPU firmware (20G81 armfw_g11g.im4p) + ticket -> IMG4, send, "firmware"

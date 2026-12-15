@@ -124,7 +124,9 @@ BOOTDIR=<bootset-name> scripts/boot/autodfu/runboot.sh RUN1 ~/a12z-logs/RUN1
 scripts/boot/autodfu/a12z-reboot.sh RUN2 ~/a12z-logs/RUN2 <bootset-name>
 ```
 
-`HOLDCMD` defaults to `scripts/boot/hold-gfx-sio.sh` (the author always boots with it). What one try
+`HOLDCMD` is empty by default: the kernel loads the GPU and SIO firmware. Set
+`HOLDCMD=scripts/boot/hold-gfx-sio.sh` to have iBoot load them (the author booted that way until
+2026-12-14). What one try
 does (`run448_linux_boot.py --autodfu --bootx-at 23:59:59 --pwned-timeout 120 --watch-seconds 200`):
 
 1. BOOTSEL: if `picotool info` sees a BOOTSEL device, done; else vendor request `0x40/0x48/0x3838/0x3838`

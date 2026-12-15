@@ -15,7 +15,9 @@ else
 	exit 2
 fi
 if [ -n "$_hold_from_env" ]; then HOLDCMD=$_hold_value; fi
-HOLDCMD=${HOLDCMD-$BOOT_SCRIPTS/hold-gfx-sio.sh}
+# no hold step by default: the kernel loads the GPU and SIO firmware itself;
+# HOLDCMD=$BOOT_SCRIPTS/hold-gfx-sio.sh has iBoot load them (needs the ticket)
+HOLDCMD=${HOLDCMD-}
 
 : "${IMAGES_DIR:?set IMAGES_DIR in config.env}"
 FW_DIR=${FW_DIR:-}

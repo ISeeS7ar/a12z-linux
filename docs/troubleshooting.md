@@ -34,7 +34,8 @@ These come from failures on the author's device. Follow them.
 | `FELL-OFF-AFTER-devicetree` / `-firmware` | iBoot left recovery after a command; the iPad usually reboots to iPadOS. Wait up to 90 s, then start again from DFU. |
 | Upload of the kernelcache fails with "Kernelcache image not valid" | iBoot rejects a kernelcache whose size is a multiple of 64; repack with one more blank in the bootargs. |
 | After `bootx` the iPad sits in recovery with the backlight on | The kernelcache was sent before the GPU/SIO firmware, which overwrote it. `boot.sh` and `runboot.sh` send it after the hold step; a custom HOLDCMD must not send it earlier. |
-| `no shsh` in the hold step | The TSS request failed: no TSS stub (`scripts/make-ticket.sh stub`), no network, or Apple no longer signs 24B156. Boot without GPU/SIO firmware with `HOLDCMD=` while you investigate. |
+| `no shsh` in the hold step | The TSS request failed: no TSS stub (`scripts/make-ticket.sh stub`), no network, or Apple no longer signs 24B156. The hold step is optional: leave `HOLDCMD` empty (the default) and the kernel loads the GPU and SIO firmware itself. |
+| dmesg: `firmware not preloaded and no apple/agx-g11g-20G81.bin` (or `apple/sio-t8027.bin`); no GPU or no sound card | The Mach-O is not in the initramfs: run `scripts/fetch-firmware.sh` (it puts both into `$FW_DIR/apple/`), then `pack.sh` again; `out/initramfs/CONTENTS.txt` lists them. |
 | GPU crashes with an SError in Linux | Wrong GPU firmware: it must be `armfw_g11g.im4p` from **20G81** (iPadOS 16.6.1); 18.x and 27.x firmware crash. |
 | `A12Z_UP initramfs` | Linux runs but did not switch to the root image (missing APFS volume/root image, or the switch was aborted). Use the USB console. |
 | `A12Z_DOWN` but the screen shows Linux | ssh not reachable: Wi-Fi firmware missing, changed DHCP address, or no key login. Use the USB console (`/dev/cu.usbmodema12z_dwc21`, `scripts/boot/acmslow.py`). |

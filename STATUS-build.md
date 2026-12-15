@@ -121,3 +121,16 @@ Not run: an x86 host, a Linux host.
   debug); switching idle_off on at runtime starts the mechanism. Tested: suspend under GPU load 3/3,
   sleep 681 and 682 mW with the GPU powered down at both suspends. One hang in a sleep cycle of the
   regression set was seen with an intermediate build and is not explained.
+- `linux/patches/linux-0158-agx-load-firmware.patch`, `linux-0159-apple-sio-load-firmware.patch`,
+  `m1n1/patches/m1n1-0103-t8027-coproc-fw-from-os.patch`, the device tree regs `boot`/`window`/`ascwrap`
+  and `firmware/coproc.py` (2026-12-14/15): the kernel loads the GPU and SIO firmware itself (Mach-Os
+  in the initramfs, no ticket). The drivers write the patchbay, the ASC memory window and the boot
+  address the way iBoot does; if iBoot already loaded the firmware (optional hold step), they keep it.
+  Built in the author's working tree and run on the device: GPU firmware up, SIO protocol v10, sound
+  card and microphones present, microphones working after s2idle; regression set passed (60 GPU
+  switches, 7 picture cycles, 8 sleep cycles), sleep power 681 mW over 240 s, glmark2 as before; both
+  paths (kernel-loaded, iBoot-loaded) booted; stick firmware without GPU/SIO images 4 of 4 boots.
+  Reviewed (Opus subagent) before release, review fixes included and booted. This repository's patch
+  stacks were applied to fresh base checkouts: the resulting driver files and `kboot.c` are
+  byte-identical to the tested ones. `fetch-firmware.sh`'s conversions were run against the real im4p
+  files (hashes match); the from-scratch build was not repeated.

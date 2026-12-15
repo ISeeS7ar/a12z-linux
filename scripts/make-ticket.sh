@@ -1,6 +1,7 @@
 #!/bin/bash
 # make-ticket.sh - get the per-device APTicket (IM4M) that iBoot needs before it
-# loads the GPU and SIO coprocessor firmware.
+# loads the GPU and SIO coprocessor firmware. Only for the optional hold step:
+# by default the kernel loads that firmware itself and no ticket is needed.
 #
 #   scripts/make-ticket.sh stub     build the TSS stub directory (no device needed)
 #   scripts/make-ticket.sh fetch    ask Apple's TSS server for the ticket; the iPad

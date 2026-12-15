@@ -40,8 +40,9 @@ The boot chain these images belong to:
    initramfs appended; m1n1 completes the device tree from Apple's and starts Linux;
 4. the initramfs maps the root image on the internal NVMe with dm-linear and switches to it.
 
-The GPU and SIO firmware IMG4s and the personalised ticket they need are device-bound and are not
-produced here; the boot chapter covers them.
+The GPU and SIO firmware go into the initramfs as plain Mach-Os (`agx-g11g-20G81.bin`,
+`sio-t8027.bin` from `scripts/fetch-firmware.sh`); the kernel loads them itself, so no ticket is
+needed. The optional hold step with personalised IMG4s is covered in the boot chapter.
 
 ## 4.2 Prerequisites
 

@@ -1223,8 +1223,9 @@
 		/*
 		 * Audio. SIO does the MCA DMA (ADT /arm-io/sio,
 		 * iop,ascwrap-v2, IRQs 484..487; dart-sio IRQ 482). iBoot loads
-		 * its firmware (siof) only with a ticket that lists it; m1n1
-		 * then fills the firmware parameters and enables the node.
+		 * its firmware (siof) only with a ticket that lists it. Without
+		 * that, apple-sio loads it from apple/sio-t8027.bin. m1n1 fills
+		 * the firmware parameters and enables the node either way.
 		 */
 		sio_dart: iommu@235004000 {
 			compatible = "apple,t8020-dart", "apple,t8103-dart";
@@ -1238,8 +1239,8 @@
 		/*
 		 * The GPU's coprocessor (G11G), as badapple's T8020 nodes.
 		 * ADT gfx-asc interrupts 407, 406, 409, 408; sgx at 0x204000000,
-		 * fender at 0x204d00000. Both stay disabled unless iBoot loaded
-		 * the firmware (m1n1 dt_setup_asc_rtk).
+		 * fender at 0x204d00000. m1n1 enables both; agx loads the
+		 * firmware (apple/agx-g11g-20G81.bin) unless iBoot did.
 		 */
 		gfx_asc_mbox: mbox@206408000 {
 			compatible = "apple,t8020-asc-mailbox",
@@ -1259,10 +1260,16 @@
 
 		gfx_asc: coprocessor@206400000 {
 			compatible = "apple,t8027-agx", "apple,t8020-agx";
+			/*
+			 * boot: the 64 bit boot address register (ADT gfx-asc reg[1]
+			 * +0x50000), window: the ASC memory window (+0x41000)
+			 */
 			reg = <0x2 0x06400000 0x0 0x8000>,
 			      <0x2 0x04000000 0x0 0x20000>,
-			      <0x2 0x04d00000 0x0 0x20000>;
-			reg-names = "asc", "sgx", "fender";
+			      <0x2 0x04d00000 0x0 0x20000>,
+			      <0x2 0x06050000 0x0 0x8>,
+			      <0x2 0x06041000 0x0 0x40>;
+			reg-names = "asc", "sgx", "fender", "boot", "window";
 			mboxes = <&gfx_asc_mbox>;
 			power-domains = <&ps_gfx>;
 			status = "disabled";
@@ -1284,8 +1291,16 @@
 		};
 
 		sio: sio@236400000 {
-			compatible = "apple,t8020-sio", "apple,sio";
-			reg = <0x2 0x36400000 0x0 0x8000>;
+			compatible = "apple,t8027-sio", "apple,t8020-sio", "apple,sio";
+			/*
+			 * ascwrap: only the boot address (ADT sio reg[1] +0x50000;
+			 * +0x1c00.. are SIO CPU registers, never write them),
+			 * window: the ASC memory window (+0x41000)
+			 */
+			reg = <0x2 0x36400000 0x0 0x8000>,
+			      <0x2 0x36050000 0x0 0x8>,
+			      <0x2 0x36041000 0x0 0x40>;
+			reg-names = "asc", "ascwrap", "window";
 			dma-channels = <128>;
 			/* channel, then datashape flags, fifo and trigger */
 			#dma-cells = <4>;

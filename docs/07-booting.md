@@ -16,7 +16,8 @@ into the board's flash and onto the iPad, and no computer is needed any more.
 - The rig from [01-rig-hardware.md](01-rig-hardware.md), flashed with the `usbliter8-t8027` passthrough
   firmware ([03-firmware.md](03-firmware.md#31-rp2350-exploit--passthrough-firmware-usbliter8-t8027)).
 - Host tools and `scripts/boot/config.env` ([02-host-setup.md](02-host-setup.md)).
-- Apple firmware in `$FW_DIR` (`scripts/fetch-firmware.sh`) and the TSS stub (`scripts/make-ticket.sh stub`).
+- Apple firmware in `$FW_DIR` (`scripts/fetch-firmware.sh`), built into the boot set's initramfs. The TSS
+  stub (`scripts/make-ticket.sh stub`) is only needed for the optional hold step.
 - A **boot set**: a directory `$IMAGES_DIR/<name>/` with
 
   | File | Content |
@@ -36,8 +37,8 @@ into the board's flash and onto the iPad, and no computer is needed any more.
 - Model: iPad Pro 11" 2nd generation, `iPad8,9`, board J417, CPID `0x8027`. Other A12X/A12Z models are not
   tested.
 - iPadOS: the author's iPad runs **iPadOS 27.2.1 (24B156)** (earlier a 27.0 beta). The installed version
-  does not matter for the tethered iBSS; it matters for the ticket only in that Apple must still
-  sign 24B156.
+  does not matter for the tethered iBSS. It matters only for the optional ticket (hold step), which
+  needs Apple to still sign 24B156.
 - Unlock it once after a restart (AFU) if you want iPadOS to appear on USB as `05ac:12ab`; the exploit
   itself works before the first unlock too (exploits before the first unlock succeeded).
 - Charge it first: the battery drains on the rig.
@@ -110,13 +111,6 @@ Expected output (abridged; times from the author's logs for the same steps):
 [..] cmd firmware rc=0
 [..] mode after firmware: Recovery
 [..] bootx_hold
-HOLDCMD start
-idevicerestore rc=0                                       (first boot only: ticket)
-gfx send rc=0
-gfx firmware rc=0
-send rc=0
-firmware rc=0
-HOLDCMD rc=0                                              (a few seconds)
 [..] send kernelcache.img4 rc=0                          (15 MB, ~59 s)
 BOOTX rc=0
 [..] ssh up
@@ -134,10 +128,12 @@ What happens:
 2. Up to 45 s for iBSS recovery (`05ac:1281`).
 3. `irecovery -f devicetree.img4` + `-c devicetree`, `-f trustcache.img4` + `-c firmware`, after each command a
    check that iBoot is still in Recovery.
-4. Hold step `scripts/boot/hold-gfx-sio.sh`: on the first boot it fetches your APTicket from Apple
-   ([03-firmware.md](03-firmware.md#33-per-device-apticket)); then GPU firmware (20G81) and SIO firmware
-   (24B156) as personalised IMG4s, each with `-c firmware`. The IMG4s are built again only when the
-   im4p or the ticket changed.
+4. Hold step, only if `HOLDCMD` is set (off by default; the kernel loads the GPU and SIO firmware
+   itself). With `HOLDCMD=scripts/boot/hold-gfx-sio.sh` it fetches your APTicket on the first boot
+   ([03-firmware.md](03-firmware.md#33-per-device-apticket-optional)) and sends the GPU firmware (20G81)
+   and the SIO firmware (24B156) as personalised IMG4s, each with `-c firmware`; iBoot then loads them
+   and the drivers keep that. The IMG4s are built again only when the im4p or the ticket changed. Its
+   log lines (`HOLDCMD start`, `gfx send rc=0`, ... `HOLDCMD rc=0`) then appear after `bootx_hold`.
 5. `-f kernelcache.img4`, then `irecovery -c bootx`: m1n1 starts, then Linux, the initramfs maps the root
    image and switches to Debian. The kernelcache must come after the firmware: each firmware upload
    replaces iBoot's load buffer, and with an overwritten kernelcache `bootx` does nothing and the iPad
@@ -147,8 +143,8 @@ What happens:
    the root file system).
 
 Typical duration (derived from the author's step timings, without AutoDFU): about 2 minutes from PWND to
-`bootx`, plus about 1 minute for the hold step, plus the Linux boot until ssh answers; the author's total
-for a good automated run was about 5 minutes including about 30 s of AutoDFU.
+`bootx`, plus the Linux boot until ssh answers (the optional hold step adds about 1 minute); the author's
+total for a good automated run with the hold step was about 5 minutes including about 30 s of AutoDFU.
 
 Success rate: on the author's rig about 60 % of exploit attempts succeed (failures show the status device).
 The rate for DFU entered by buttons is unknown.

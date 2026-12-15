@@ -11,7 +11,7 @@ are listed at the end.
 | Homebrew | under `/opt/homebrew` (`/opt/homebrew/bin/brew`) | everything below |
 | `ipsw` (blacktop/ipsw) | 3.1.758 on the boot host (3.1.696 on the author's second Mac) | partial downloads from Apple's CDN, `img4 im4p extract`, `img4 create`, `kernel dec`, `kernel extract` |
 | `irecovery` (libirecovery) | 1.3.1 | uploads and commands in iBoot recovery |
-| `idevicerestore` | built from source, commit `1e04e19` | only once per device, `-t` to fetch the APTicket |
+| `idevicerestore` | built from source, commit `1e04e19` | optional: only for the hold step, once per device, `-t` to fetch the APTicket |
 | `picotool` | 2.3.0 per the project notes (2.2.0 seen on the second Mac) | flashing the RP2350 |
 | Python 3.11 + `pyusb` + `pyserial` | Homebrew `python3.11`; `pyusb` needs Homebrew `libusb` | `send-ibss.py`, `acmslow.py`, the AutoDFU runner |
 | CMake, Ninja, Pico SDK 2.2.0, full ARM GNU toolchain | see [03-firmware.md](03-firmware.md) | building the RP2350 firmware |
@@ -27,8 +27,8 @@ pip3.11 install pyusb pyserial
 
 ## 2.2 idevicerestore from source
 
-`idevicerestore -t` is only needed once per device to get the APTicket (see
-[03-firmware.md](03-firmware.md#33-per-device-apticket)). The author built it from source as follows
+`idevicerestore -t` is only needed for the optional hold step, once per device, to get the APTicket (see
+[03-firmware.md](03-firmware.md#33-per-device-apticket-optional)); the default boot does not need it. The author built it from source as follows
 (recorded); the list of Homebrew build dependencies was not recorded, the `PKG_CONFIG_PATH` shows that
 `libzip` and `curl` came from Homebrew:
 
@@ -52,7 +52,7 @@ cp scripts/boot/config.env.example scripts/boot/config.env
 $EDITOR scripts/boot/config.env
 ```
 
-It holds the paths to the boot sets, the firmware directory, the personal ticket, the tool paths and the
+It holds the paths to the boot sets, the firmware directory, the personal ticket (optional hold step only), the tool paths and the
 ssh destination of the iPad. All scripts read it (or the file named by `A12Z_CONFIG`).
 
 ## 2.4 Reaching Linux on the iPad

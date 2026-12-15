@@ -11,7 +11,8 @@
 #   2. uploads iBSS.patched.raw by DFU and starts it, waits up to 45 s for
 #      iBSS recovery (05ac:1281)
 #   3. irecovery: devicetree.img4 + "devicetree", trustcache.img4 + "firmware"
-#   4. runs HOLDCMD (default hold-gfx-sio.sh: GPU + SIO firmware)
+#   4. runs HOLDCMD if set (default none: the kernel loads GPU and SIO firmware;
+#      hold-gfx-sio.sh has iBoot load them, needs the ticket)
 #   5. kernelcache.img4 (upload), irecovery -c bootx. The kernelcache goes last:
 #      a firmware upload overwrites iBoot's load buffer.
 #   6. polls ssh (SSH_TARGET) every 2 s up to 90 times and prints check-command's

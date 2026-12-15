@@ -34,7 +34,8 @@ Legend:
 | Exploit, PWND detection, status device `2e8a:4747` | tested | same firmware and same detection logic (`send-ibss.py` = runner's `wait_pwned`) |
 | iBSS upload by DFU (2048-byte chunks, ZLP, requests 8 and 6) | tested, 2048 not with this script | `send-ibss.py` with 192-byte chunks, run on 2026-12-12 on the author's rig after an AutoDFU: first try, booted to the desktop. 2048 bytes through the passthrough: once on 2026-12-14 with the AutoDFU runner's identical upload code, 14.5 s |
 | Recovery wait, devicetree / trustcache / kernelcache via irecovery | tested | `boot.sh`, run on 2026-12-12 on the author's rig after an AutoDFU: first try, booted to the desktop |
-| Hold step `hold-gfx-sio.sh` (ticket once, GPU, SIO), kernelcache after it | order tested, cleaned scripts not run | 2026-12-12: run with the earlier order (kernelcache, hold step, kernelcache again). 2026-12-14: the author's runner with the new order (hold step, then the kernelcache once) booted to the desktop at the first try, 59 s faster; the cleaned `boot.sh`/`runboot.sh`/`hold-gfx-sio.sh` with this order and the IMG4 cache were not run. The first-boot path through `make-ticket.sh fetch` was not run (it would send a new request to Apple) |
+| GPU and SIO firmware loaded by the kernel (no hold step, no ticket) | tested | 2026-12-14/15 on the author's rig (RUN542): agx and apple-sio load the Mach-Os from the initramfs, GPU firmware up, SIO protocol v10, sound card present, microphone capture through the SIO before and after s2idle; regression (60 GPU toggles, picture CRC 7/0), sleep 681 mW, glmark2 as before; the same kernel with the hold step keeps what iBoot loaded. Boot set built by the author's private flow; `fetch-firmware.sh`'s new conversion checked against the real im4p files, the cleaned `pack.sh` with them not run |
+| Hold step `hold-gfx-sio.sh` (optional; ticket once, GPU, SIO), kernelcache after it | order tested, cleaned scripts not run | 2026-12-12: run with the earlier order (kernelcache, hold step, kernelcache again). 2026-12-14: the author's runner with the new order (hold step, then the kernelcache once) booted to the desktop at the first try, 59 s faster; the cleaned `boot.sh`/`runboot.sh`/`hold-gfx-sio.sh` with this order and the IMG4 cache were not run. The first-boot path through `make-ticket.sh fetch` was not run (it would send a new request to Apple) |
 | `irecovery -c bootx`, ssh/initramfs polling | tested | same boot; the initramfs branch of the polling was not exercised |
 | Retry after a failed exploit (manual flow) | derived, not run | force restart, DFU by hand, restart the board. The author's tested path is a fresh AutoDFU from the hung DFU without force restart (RUN480); leaving a hung DFU by force restart and re-plugging the board was not tested |
 | Re-plug requirements (iPad unplugged from the computer while in DFU, board restarted with the iPad attached) | derived, not run | the order "iPad in DFU, then start the passthrough" matches the tested flow; whether the iPad stays in DFU while unplugged is unknown |
@@ -43,16 +44,17 @@ Legend:
 | `fetch-firmware.sh` downloads | tested | run from scratch on 2026-12-12; every file matched the recorded SHA-256 |
 | `fetch-firmware.sh` conversions | tested | same run; `iBSS.patched.raw`, DeviceTree, touch and USB3 outputs matched the author's files |
 | Wi-Fi / Bluetooth firmware | manual | copied from the iPad's own system volume; renaming script not in the sources |
-| TSS stub (`make-ticket.sh stub`) | tested | run on 2026-12-12 (78 files) |
-| Ticket fetch (`idevicerestore -t`) | tested once (RUN495) | needs Apple to sign 24B156; idevicerestore build dependencies not recorded |
+| TSS stub (`make-ticket.sh stub`), optional hold step only | tested | run on 2026-12-12 (78 files) |
+| Ticket fetch (`idevicerestore -t`), optional hold step only | tested once (RUN495) | needs Apple to sign 24B156; idevicerestore build dependencies not recorded |
 | Boot set assembly (copying iBSS/DT/trustcache into a set) | tested | `scripts/build/pack.sh` takes the fetched iBSS and DeviceTree by itself; that set was booted |
 | First-stage m1n1 loading stage 2 from the boot volume (`chainload=a12z:<block>;*`) | tested | 2026-12-14, every boot since; with a real LZSS kernelcache and with the literal-only container |
 | m1n1 patch `0102` in a clean `deps.sh` + `build-m1n1.sh` build | cleaned, not run | the author's tree carries the same two changed files; the patch file is the diff of the fork commit |
+| m1n1 patch `0103` (gfx-asc/sio on without iBoot segment ranges) | tested | applied to a fresh base checkout, `kboot.c` identical to the booted one; booted with and without the hold step |
 | `pack.sh`: `stage2.bin`, `kernelcache-stage1.img4`, `lzss-literal.py` | cleaned, not run | the tested files were made with the same commands by hand; the multiple-of-64 retry for stage 1 was never needed |
 | Boot volume scripts (`a12z-boot-setup`, `a12z-boot-lba`, `a12z-kernel-install`) | tested | on the author's device; the file was created before the script existed, so the script's create branch ran only up to "exists" |
 | m1n1 boot menu (volume down), fallback on an empty boot volume, watchdog after a hang | derived, not run | |
-| Stick firmware with AutoDFU (`USBLITER8_STICK_PD=1`) | tested | 6 of 6 boots on the rig with 192-byte DFU transfers (109 to 113 s from board start to ssh); with the 2048-byte default 4 boots, 73 s, uploads 26.8 s; a failed exploit is retried as before |
-| Stick firmware without AutoDFU | tested once | DFU was entered by the rig's AutoDFU firmware, not by buttons |
+| Stick firmware with AutoDFU (`USBLITER8_STICK_PD=1`) | tested | 6 of 6 boots on the rig with 192-byte DFU transfers (109 to 113 s from board start to ssh); with the 2048-byte default 4 boots, 73 s, uploads 26.8 s; without GPU/SIO images (kernel loads that firmware, stage 2 with the RUN542 kernel) 3 of 3 boots, 65 s, uploads 20.7 s; a failed exploit is retried as before |
+| Stick firmware without AutoDFU | tested twice | DFU was entered by the rig's AutoDFU firmware, not by buttons; second time (2026-12-15) without GPU/SIO images, 53 s to ssh |
 | `scripts/boot/stick-images.sh` | cleaned, not run | the author copied the same six files by hand |
 
 ## Sources that disagree, and what was chosen

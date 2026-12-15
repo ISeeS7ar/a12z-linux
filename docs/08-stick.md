@@ -14,14 +14,19 @@ into the board's flash:
 
     board flash (2 MB)                            iPad NVMe
     exploit, iBSS, device tree, trust cache,      /boot (FAT volume in a file of the Linux root):
-    GPU + SIO firmware, first-stage m1n1   ──>    stage 2 = m1n1 + bootargs + DTB + kernel + initramfs
+    first-stage m1n1                       ──>    stage 2 = m1n1 + bootargs + DTB + kernel + initramfs
 
 The first-stage m1n1 reads the newest stage-2 file from the boot volume and starts it. A kernel
 update is then a file copy on the iPad. The computer flow of chapter 7 keeps working and is the
 fallback.
 
-You need a working installation first: chapters 1 to 7, booted at least once from the computer
-with `hold-gfx-sio.sh` (that boot also creates the personalised GPU and SIO images).
+You need a working installation first: chapters 1 to 7, booted at least once from the computer.
+The stick needs no GPU or SIO images: the kernel loads that firmware itself. Only with
+`WITH_HOLD=1` does `stick-images.sh` add the personalised images from an earlier boot with
+`hold-gfx-sio.sh`, and the stick then sends them like the hold step. The stage 2 on the iPad must then
+carry a kernel with the firmware loaders (patches `linux-0158`/`0159`, from 2026-12-14 on); with an
+older stage 2 a stick without these images boots without GPU and sound. Install the new stage 2
+first (8.2), then flash the stick.
 
 ## 8.1 The boot volume
 
@@ -100,10 +105,11 @@ variants:
 | extra option | none | `-DUSBLITER8_STICK_PD=1` |
 | how the iPad gets into DFU | you, by the buttons, before the board starts | the board, over USB-PD |
 | a failed attempt | red LED: force restart, DFU, restart the board | the board starts over, up to 4 attempts |
-| size with all images, of 2 097 152 B | 2 033 444 B | 2 042 360 B |
+| size, of 2 097 152 B (without GPU/SIO images) | 1 846 940 B | 1 855 856 B |
+| size with `WITH_HOLD=1` (GPU and SIO images) | 2 033 444 B | 2 042 360 B |
 
-The images are Apple's or bound to your iPad (the GPU and SIO images carry your ticket). The
-directory and the built `.uf2` must stay private.
+The images are Apple's or bound to your iPad (with `WITH_HOLD=1` the GPU and SIO images carry your
+ticket). The directory and the built `.uf2` must stay private.
 
 Flash it with `picotool load -v -x build-stick/usbliter8.uf2` (board in BOOTSEL). If you later
 load a smaller firmware over it and `picotool info` reports "Block loop is not valid", run
@@ -134,8 +140,9 @@ status device `2e8a:4747`; that is normal here, not a failure. `scripts/boot/sti
 connected computer prints the firmware's log.
 
 Times on the author's rig (PD variant, from the start of the board to ssh, including the iPad's
-restart out of Linux): 73 s, of which 27 s are the uploads; about 50 s more when the firmware
-needs a second attempt. The computer flow of chapter 7 took 193 s for the same.
+restart out of Linux): 65 s, of which 21 s are the uploads (73 s and 27 s with the GPU and SIO
+images); about 50 s more when the firmware needs a second attempt. The variant without PD took 53 s
+from loading the firmware (iPad already in DFU) to ssh. The computer flow of chapter 7 took 193 s for the same.
 
 The firmware sends the iBSS in DFU transfers of 2048 bytes, the size the exploit's DFU descriptor
 names (about 12 s). germin8 found that on T8020 only 192 bytes work; on this iPad 192, 256 and 2048
