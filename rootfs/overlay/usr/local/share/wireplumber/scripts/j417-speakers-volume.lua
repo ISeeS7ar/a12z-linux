@@ -16,6 +16,7 @@ log = Log.open_topic ("s-j417-volume")
 local state = State ("j417-speakers-volume")
 local stored = state:load ()
 local live = {}   -- bound-id -> true once the sink runs with our volume set
+local started = {} -- bound-id -> true once we set the volume for this node
 
 local function props_of (node)
   for p in node:iterate_params ("Props") do
@@ -63,6 +64,14 @@ SimpleEventHook {
     local id = node ["bound-id"]
     local new = event:get_properties () ["event.subject.new-state"]
     if new == "idle" or new == "running" then
+      -- Only the first time: once the filter has run it keeps its volume.
+      -- Setting the stored value again on every later start undid a change
+      -- the user was just making (the desktop's volume feedback sound starts
+      -- the sink while the slider still moves).
+      if started [id] then
+        return
+      end
+      started [id] = true
       live [id] = nil
       apply (node)
       -- what the node reports while it starts is not the user's value
@@ -72,6 +81,7 @@ SimpleEventHook {
       end)
     elseif new ~= "suspended" then
       live [id] = nil
+      started [id] = nil
     end
   end
 }:register ()

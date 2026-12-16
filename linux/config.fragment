@@ -84,3 +84,13 @@ CONFIG_APPLE_AOP_COMPASS=y
 CONFIG_APPLE_AOP_PRESSURE=y
 # microphones through the AOP audio firmware (DTS A12Z_AOP_MIC, default on)
 CONFIG_SND_SOC_APPLE_AOP_MIC=y
+# Cover hall sensor (macsmc-input: SW_LID) and Smart Connector keyboards
+# (ID bus accessory protocol, keyboard and touchpad as HID devices, keyboard
+# backlight as an LED). Both follow the DTS switches A12Z_HALL and
+# A12Z_SMART_CONNECTOR (default on).
+CONFIG_INPUT_MACSMC_HALL=y
+CONFIG_HID_APPLE_SMART_CONNECTOR=y
+# touchpad of Smart Connector keyboards (standard multitouch HID)
+CONFIG_HID_MULTITOUCH=y
+# power off through the SMC (DTS switch A12Z_SMC_POWEROFF, default on)
+CONFIG_POWER_RESET_MACSMC=y

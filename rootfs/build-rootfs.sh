@@ -13,6 +13,7 @@
 #
 # Variables (defaults are the author's values, except the user name):
 #   A12Z_USER       desktop user, no password, passwordless sudo   (user)
+#   A12Z_DESKTOP    gnome or kde (Plasma next to GNOME, sddm)      (gnome)
 #   A12Z_HOSTNAME   host name                                      (a12z)
 #   A12Z_TZ         time zone                                      (Etc/UTC; the author uses Europe/Vienna)
 #   A12Z_LOCALES    locales to generate, first one is LANG         (en_US.UTF-8; the author adds de_AT.UTF-8)
@@ -34,6 +35,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 A12Z_USER=${A12Z_USER:-user}
+A12Z_DESKTOP=${A12Z_DESKTOP:-gnome}
 A12Z_HOSTNAME=${A12Z_HOSTNAME:-a12z}
 A12Z_TZ=${A12Z_TZ:-Etc/UTC}
 A12Z_LOCALES=${A12Z_LOCALES:-en_US.UTF-8}
@@ -136,7 +138,7 @@ KEYS
 		# and name resolution (it downloads the VA-API driver source)
 		T=$R/tmp/a12z-rootfs
 		mkdir -p "$T"
-		cp -a configure.sh overlay src "$T/"
+		cp -a configure.sh packages-kde.txt overlay src "$T/"
 		if [ -d /inputs ]; then cp -a /inputs "$T/inputs"; fi
 		if [ -e "$R/etc/resolv.conf" ] || [ -L "$R/etc/resolv.conf" ]; then
 			mv "$R/etc/resolv.conf" "$R/etc/resolv.conf.orig"
@@ -147,7 +149,7 @@ KEYS
 			for m in sys proc dev/pts dev; do umount "$R/$m" 2>/dev/null || true; done
 		}
 		trap cleanup EXIT
-		chroot "$R" env A12Z_USER="$A12Z_USER" A12Z_INPUTS=/tmp/a12z-rootfs/inputs \
+		chroot "$R" env A12Z_USER="$A12Z_USER" A12Z_DESKTOP="$A12Z_DESKTOP" A12Z_INPUTS=/tmp/a12z-rootfs/inputs \
 			A12Z_MODE=image /bin/bash /tmp/a12z-rootfs/configure.sh
 		cleanup
 		trap - EXIT
@@ -182,7 +184,7 @@ INPUT_MOUNT=()
 if [ -d "$A12Z_INPUTS" ]; then INPUT_MOUNT=(-v "$A12Z_INPUTS":/inputs:ro); fi
 "$DOCKER" run --rm --privileged \
 	-e SIZE="$SIZE" -e SHRINK_TO="$SHRINK_TO" -e CONFIGURE="$CONFIGURE" \
-	-e A12Z_USER="$A12Z_USER" -e A12Z_HOSTNAME="$A12Z_HOSTNAME" -e A12Z_TZ="$A12Z_TZ" \
+	-e A12Z_USER="$A12Z_USER" -e A12Z_DESKTOP="$A12Z_DESKTOP" -e A12Z_HOSTNAME="$A12Z_HOSTNAME" -e A12Z_TZ="$A12Z_TZ" \
 	-e A12Z_LOCALES="$A12Z_LOCALES" -e A12Z_XKBLAYOUT="$A12Z_XKBLAYOUT" \
 	${INPUT_MOUNT[@]+"${INPUT_MOUNT[@]}"} -v "$PWD":/work -w /work debian:trixie ./build-rootfs.sh container
 ls -ls out/

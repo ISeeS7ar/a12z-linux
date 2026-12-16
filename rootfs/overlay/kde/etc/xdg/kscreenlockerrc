@@ -1,0 +1,4 @@
+# A12Z iPad: the user has no password, so no automatic lock
+[Daemon]
+Autolock=false
+LockOnResume=false

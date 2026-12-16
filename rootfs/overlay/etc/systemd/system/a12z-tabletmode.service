@@ -1,0 +1,11 @@
+[Unit]
+Description=A12Z tablet mode switch: on while no keyboard is attached
+After=systemd-udevd.service
+
+[Service]
+ExecStart=/usr/local/bin/a12z-tabletmode.py
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

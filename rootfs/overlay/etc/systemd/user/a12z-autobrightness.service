@@ -1,0 +1,12 @@
+[Unit]
+Description=A12Z: screen and keyboard brightness follow the light sensor (Plasma)
+PartOf=graphical-session.target
+After=plasma-powerdevil.service
+
+[Service]
+ExecStart=/usr/local/bin/a12z-autobrightness.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=plasma-workspace.target

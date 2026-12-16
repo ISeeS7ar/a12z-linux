@@ -1,0 +1,4442 @@
+From 3b15cea7cd24196cc358917ff239943321a6ec03 Mon Sep 17 00:00:00 2001
+From: a12z-linux <a12z-linux@invalid>
+Date: Mon, 14 Dec 2026 21:43:00 +0100
+Subject: [PATCH] HID: apple-sc: iPad Smart Connector keyboard driver (draft)
+
+Orion ID bus controller (I2C) with the accessory protocol on the ID bus
+(AID), reconstructed from iPadOS 24B156: bulk data endpoints, the keyboard
+as a HID device, the reads from the accessory's authentication coprocessor
+and the iAP2 identification it waits for, keyboard backlight as an LED.
+Tested with a Logitech Combo Touch on J417. The HSAID link on UART6
+(serdev) is included but untested and off unless apple_sc.hsaid=1. The
+module parameter stage limits what the driver does: 0 probe only,
+1 detection, 2 accessory power, 3 accessory link and HID (default).
+---
+
+diff --git a/drivers/hid/Kconfig b/drivers/hid/Kconfig
+index f9bcaeb6..19a6918f 100644
+--- a/drivers/hid/Kconfig
++++ b/drivers/hid/Kconfig
+@@ -1486,6 +1486,8 @@ source "drivers/hid/amd-sfh-hid/Kconfig"
+ 
+ source "drivers/hid/surface-hid/Kconfig"
+ 
++source "drivers/hid/apple-sc/Kconfig"
++
+ source "drivers/hid/intel-thc-hid/Kconfig"
+ 
+ endif # HID
+diff --git a/drivers/hid/Makefile b/drivers/hid/Makefile
+index 23e6e3dd..895a7990 100644
+--- a/drivers/hid/Makefile
++++ b/drivers/hid/Makefile
+@@ -181,4 +181,6 @@ obj-$(CONFIG_AMD_SFH_HID)       += amd-sfh-hid/
+ 
+ obj-$(CONFIG_SURFACE_HID_CORE)  += surface-hid/
+ 
++obj-$(CONFIG_HID_APPLE_SMART_CONNECTOR) += apple-sc/
++
+ obj-$(CONFIG_INTEL_THC_HID)     += intel-thc-hid/
+diff --git a/drivers/hid/apple-sc/Kconfig b/drivers/hid/apple-sc/Kconfig
+new file mode 100644
+--- /dev/null
++++ b/drivers/hid/apple-sc/Kconfig
+@@ -0,0 +1,24 @@
++# SPDX-License-Identifier: GPL-2.0-only
++config HID_APPLE_SMART_CONNECTOR
++	tristate "Apple iPad Smart Connector keyboards (draft)"
++	depends on I2C && SERIAL_DEV_BUS && OF
++	depends on ARCH_APPLE || COMPILE_TEST
++	select REGMAP_I2C
++	select NEW_LEDS
++	select LEDS_CLASS
++	help
++	  Draft driver for keyboards on the Smart Connector of the 2020
++	  iPad Pro (J417, A12Z): the Orion ID bus controller on I2C
++	  ("orion,bellatrix" in the ADT) with the accessory protocol on the
++	  ID bus (AID): the keyboard's HID endpoint as a HID device, the
++	  authentication reads and the iAP2 identification the accessory
++	  waits for, and the keyboard backlight as an LED.
++
++	  Tested with a Logitech Combo Touch. The high speed link on a UART
++	  (HSAID, Magic Keyboard) is in the code but untested and off unless
++	  apple_sc.hsaid=1 is given. The driver does nothing unless the
++	  device tree enables the orion node; the module parameter "stage"
++	  limits how far it goes (1: detection only, no accessory power;
++	  3, the default: a working keyboard).
++
++	  If unsure, say N.
+diff --git a/drivers/hid/apple-sc/Makefile b/drivers/hid/apple-sc/Makefile
+new file mode 100644
+--- /dev/null
++++ b/drivers/hid/apple-sc/Makefile
+@@ -0,0 +1,3 @@
++# SPDX-License-Identifier: GPL-2.0-only
++obj-$(CONFIG_HID_APPLE_SMART_CONNECTOR) += apple-sc.o
++apple-sc-y := core.o orion.o hsaid.o aid.o
+diff --git a/drivers/hid/apple-sc/apple-sc.h b/drivers/hid/apple-sc/apple-sc.h
+new file mode 100644
+--- /dev/null
++++ b/drivers/hid/apple-sc/apple-sc.h
+@@ -0,0 +1,83 @@
++/* SPDX-License-Identifier: GPL-2.0-only OR MIT */
++/*
++ * Apple iPad Smart Connector (draft): shared definitions of the Orion
++ * ID bus controller and the HSAID link driver.
++ *
++ * Addresses in comments are kernel VAs of the iPadOS 24B156 kernelcache
++ * for J417 (AppleOrion, IOAccessoryManager).
++ */
++#ifndef _APPLE_SC_H
++#define _APPLE_SC_H
++
++#include <linux/types.h>
++
++/*
++ * How far the driver goes (module parameter "stage"):
++ *  0: probe only, registers readable in debugfs, no writes, no IRQ
++ *  1: IRQ, connect detection and digital ID, no accessory power
++ *  2: plus accessory power for a consumer (keyboard)
++ *  3: plus the accessory protocol up to HID: AID on the ID bus, or (module
++ *     parameter "hsaid", untested) link state command, HS mode and HSAID.
++ *     This is the default.
++ */
++enum apple_sc_stage {
++	APPLE_SC_STAGE_PROBE = 0,
++	APPLE_SC_STAGE_DETECT = 1,
++	APPLE_SC_STAGE_POWER = 2,
++	APPLE_SC_STAGE_LINK = 3,
++};
++
++extern int apple_sc_stage;
++
++struct apple_orion;
++
++/* Callbacks of the HSAID link, called from the Orion work item. */
++struct apple_hsaid_link_ops {
++	/* HS mode is on: preamble bytes - 1 and max. command length */
++	void (*link_up)(void *ctx, unsigned int preamble, unsigned int max_tx);
++	void (*link_down)(void *ctx);
++};
++
++int apple_orion_attach_link(struct apple_orion *orion,
++			    const struct apple_hsaid_link_ops *ops, void *ctx);
++void apple_orion_detach_link(struct apple_orion *orion);
++/* The link gave up: leave HS mode and go back to the ID bus. */
++void apple_orion_link_failed(struct apple_orion *orion);
++struct apple_orion *apple_orion_get(struct device_node *np);
++void apple_orion_put(struct apple_orion *orion);
++struct device *apple_orion_device(struct apple_orion *orion);
++
++/* Raw ID bus transfer and break, for the AID transport (aid.c) */
++int apple_orion_idbus_xfer(struct apple_orion *orion, const u8 *tx, unsigned int txlen,
++			   u8 *rx, unsigned int rxlen, unsigned int timeout_ms);
++void apple_orion_idbus_break(struct apple_orion *orion);
++
++/* AID: accessories that stay on the ID bus (aid.c) */
++struct apple_aid;
++struct dentry;
++struct device;
++struct apple_aid *apple_aid_create(struct apple_orion *orion, struct device *dev,
++				   struct dentry *debugfs);
++void apple_aid_destroy(struct apple_aid *aid);
++void apple_aid_start(struct apple_aid *aid);
++void apple_aid_stop(struct apple_aid *aid);
++void apple_aid_wake(struct apple_aid *aid);
++
++/* CRC-8, polynomial 0x31 reflected (0x8c), init 0xff, no final xor */
++static inline u8 apple_sc_crc8(const u8 *p, size_t n)
++{
++	u8 crc = 0xff;
++	int i;
++
++	while (n--) {
++		crc ^= *p++;
++		for (i = 0; i < 8; i++)
++			crc = (crc & 1) ? (crc >> 1) ^ 0x8c : crc >> 1;
++	}
++	return crc;
++}
++
++extern struct i2c_driver apple_orion_driver;
++extern struct serdev_device_driver apple_hsaid_driver;
++
++#endif
+diff --git a/drivers/hid/apple-sc/core.c b/drivers/hid/apple-sc/core.c
+new file mode 100644
+--- /dev/null
++++ b/drivers/hid/apple-sc/core.c
+@@ -0,0 +1,38 @@
++// SPDX-License-Identifier: GPL-2.0-only OR MIT
++/*
++ * Apple iPad Smart Connector (draft): module glue.
++ */
++#include <linux/i2c.h>
++#include <linux/module.h>
++#include <linux/serdev.h>
++
++#include "apple-sc.h"
++
++int apple_sc_stage = APPLE_SC_STAGE_LINK;
++module_param_named(stage, apple_sc_stage, int, 0644);
++MODULE_PARM_DESC(stage, "0 = probe only, 1 = detect, 2 = + accessory power, 3 = + accessory link and HID (default)");
++
++static int __init apple_sc_init(void)
++{
++	int ret;
++
++	ret = i2c_add_driver(&apple_orion_driver);
++	if (ret)
++		return ret;
++
++	ret = serdev_device_driver_register(&apple_hsaid_driver);
++	if (ret)
++		i2c_del_driver(&apple_orion_driver);
++	return ret;
++}
++module_init(apple_sc_init);
++
++static void __exit apple_sc_exit(void)
++{
++	serdev_device_driver_unregister(&apple_hsaid_driver);
++	i2c_del_driver(&apple_orion_driver);
++}
++module_exit(apple_sc_exit);
++
++MODULE_DESCRIPTION("Apple iPad Smart Connector keyboard (draft)");
++MODULE_LICENSE("Dual MIT/GPL");
+diff --git a/drivers/hid/apple-sc/aid.c b/drivers/hid/apple-sc/aid.c
+new file mode 100644
+--- /dev/null
++++ b/drivers/hid/apple-sc/aid.c
+@@ -0,0 +1,1666 @@
++// SPDX-License-Identifier: GPL-2.0-only OR MIT
++/*
++ * Apple iPad Smart Connector (draft): accessories on the ID bus ("AID",
++ * IOAccessoryManager transport 7) through the Orion ID bus controller.
++ *
++ * This is the path a Logitech Combo Touch uses (digital ID without the
++ * HSAID bit), tested on J417. Layers, bottom up:
++ *
++ *  - ID bus commands: identification strings (80/76/78/7A/82), bulk data
++ *    info (B0/B2) with the list of endpoints (id, function).
++ *  - Bulk data: BD (command to an endpoint) answered by BE, continued with
++ *    BF; BB polls for data from the accessory, answered by BC. Sequence
++ *    numbers start at 1 for each direction.
++ *  - Endpoints by function: 2 HID, 3 I2C tunnel to the MFi authentication
++ *    coprocessor, 4 iAP2, 1 external accessory, 5 power delivery.
++ *
++ * What the accessory needs before it sends keys (found on the hardware):
++ *  1. The "keyboard power" feature bit (usage 0x07/0x66) set by the host.
++ *  2. Certificate and challenge signature read from its MFi coprocessor.
++ *     The host does not have to verify them. The accessory then starts
++ *     iAP2 on its own.
++ *  3. The iAP2 link (detect, SYN, SYN+ACK) and AuthenticationSucceeded.
++ *     StartIdentification must come after that, or the accessory resets.
++ *
++ * A BB poll that the accessory has no data for stays unanswered, so the
++ * session thread polls with a short timeout.
++ */
++#include <linux/debugfs.h>
++#include <linux/delay.h>
++#include <linux/device.h>
++#include <linux/hid.h>
++#include <linux/input.h>
++#include <linux/kthread.h>
++#include <linux/leds.h>
++#include <linux/math64.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/random.h>
++#include <linux/seq_file.h>
++#include <linux/slab.h>
++#include <linux/string.h>
++#include <linux/unaligned.h>
++#include <linux/wait.h>
++
++#include "apple-sc.h"
++
++#define AID_RX			0x3f	/* RX length of every bulk data transfer */
++#define AID_RX_DATA		(AID_RX - 5)
++#define AID_MAX_PAYLOAD		58	/* BD: 6 bytes of header in a 64 byte transfer */
++#define AID_MAX_EP		8
++
++#define AID_CMD_STRING		0x80
++#define AID_CMD_INFO		0xb0
++#define AID_CMD_EP_INFO		0xb2
++#define AID_CMD_ERROR		0xba
++#define AID_CMD_READ		0xbb
++#define AID_CMD_READ_DATA	0xbc
++#define AID_CMD_XFER		0xbd
++#define AID_CMD_XFER_DATA	0xbe
++#define AID_CMD_XFER_MORE	0xbf
++
++#define AID_F_MORE		BIT(7)	/* more fragments of this answer */
++#define AID_F_PENDING		BIT(6)	/* the accessory has more to say */
++#define AID_F_LEN		GENMASK(5, 0)
++
++#define AID_FN_EA		1
++#define AID_FN_HID		2
++#define AID_FN_AUTH		3
++#define AID_FN_IAP		4
++#define AID_FN_PD		5
++
++/* HID endpoint commands (the same as on the HSAID link) */
++#define AID_HID_GET_REPORT	0x01
++#define AID_HID_REPORT_DATA	0x02
++#define AID_HID_GET_DESC	0x0c
++#define AID_HID_DESC		0x0d
++#define AID_HID_SET_REPORT	0x10
++#define AID_HID_INPUT		0x11
++#define AID_HID_INPUTS		0x22
++
++/* I2C tunnel endpoint (AppleEmbeddedMikeyBus / AppleCS46L21IDBD) */
++#define AID_AUTH_OTP		0x69
++#define AID_AUTH_I2C_DATA	0x70
++#define AID_AUTH_I2C		0x71
++#define AID_I2C_OK		BIT(2)
++#define AID_AUTHCP_ADDR		0x10
++
++/* MFi authentication coprocessor 2.0 registers */
++#define AUTHCP_VERSION		0x00
++#define AUTHCP_ERROR		0x05
++#define AUTHCP_CONTROL		0x10	/* write 1: sign the challenge; read: status */
++#define AUTHCP_SIG_LEN		0x11
++#define AUTHCP_SIG		0x12
++#define AUTHCP_CHAL_LEN		0x20
++#define AUTHCP_CHAL		0x21
++#define AUTHCP_CERT_LEN		0x30
++#define AUTHCP_CERT		0x31	/* pages of 128 bytes */
++#define AUTHCP_INFO		0x4e
++
++/* iAP endpoint and iAP2 */
++#define AID_IAP_SEND		0x01
++#define AID_IAP_RECV		0x02
++#define IAP2_SYN		BIT(7)
++#define IAP2_ACK		BIT(6)
++#define IAP2_MSG_AUTH_OK	0xaa05
++#define IAP2_MSG_START_IDENT	0x1d00
++#define IAP2_MSG_IDENT		0x1d01
++#define IAP2_MSG_IDENT_OK	0x1d02
++
++#define HID_USAGE_KBD_POWER	(HID_UP_KEYBOARD | 0x66)
++#define AID_INBUF		256	/* longer input reports are dropped */
++/* Apple keyboard backlight (page 0xff70), feature reports; iPadOS: CoreBrightness */
++#define HID_USAGE_KBL_LEVEL	0xff700001	/* millinits */
++#define HID_USAGE_KBL_FADE	0xff700002	/* ms, for a level change */
++#define HID_USAGE_KBL_ENABLE	0xff700003
++#define HID_USAGE_KBL_EN_FADE	0xff700004	/* ms, for on/off */
++
++enum {
++	AID_RUN,	/* an accessory is there and powered */
++	AID_RESTART,	/* start the session over */
++	AID_WAKE,	/* IDBUS_WAKE seen */
++};
++
++static unsigned int aid_poll_ms = 60;
++module_param(aid_poll_ms, uint, 0644);
++MODULE_PARM_DESC(aid_poll_ms, "AID: how long to wait for an answer to a poll");
++
++static unsigned int aid_idle_gap_ms = 30;
++module_param(aid_idle_gap_ms, uint, 0644);
++MODULE_PARM_DESC(aid_idle_gap_ms, "AID: pause between polls after a second without data");
++
++/* Sleep without counting towards the load average */
++static void aid_sleep(unsigned int ms)
++{
++	schedule_timeout_idle(msecs_to_jiffies(ms) + 1);
++}
++
++struct aid_frame {
++	u8 cmd;
++	u8 ep;
++	u8 len;
++	u8 data[AID_RX_DATA];
++};
++
++struct aid_flip {
++	u8 id;
++	u16 offset, size;	/* bits, after the report ID */
++	u32 max;
++};
++
++struct aid_feature {
++	struct hid_report *rep;
++	struct hid_field *field;
++	unsigned int idx;
++};
++
++struct aid_pkt {
++	u8 len;
++	u8 data[40];
++};
++
++struct apple_aid {
++	struct apple_orion *orion;
++	struct device *dev;
++	struct task_struct *thread;
++	wait_queue_head_t wq;
++	unsigned long flags;
++	struct mutex session_lock;	/* held by the thread while a session exists */
++
++	struct mutex io_lock;		/* bulk data exchanges, sequence numbers, stash */
++	bool up;			/* bulk data session established */
++	u8 cseq, rseq;
++	bool pending;
++	struct aid_frame stash[16];	/* frames read while a command was in the way */
++	unsigned int stash_n;
++
++	unsigned int n_ep;
++	u16 ep_fn[AID_MAX_EP];
++	int ep_hid, ep_auth, ep_iap, ep_ea, ep_pd;
++
++	u8 *desc;			/* vendor, product, country, report descriptor */
++	size_t desc_len;
++	struct hid_device *hid;
++	unsigned int kbd_power_id;	/* report ID of the keyboard power report, 0: none */
++	u8 kbd_set[8];			/* SetReport payload that switches the keyboard on */
++	bool combo_touch;		/* Logitech Combo Touch: descriptor and report fixes */
++	u8 inbuf[AID_INBUF];		/* one input report, zero padded; session thread */
++	unsigned int kbd_set_len, kbd_retries;
++	struct aid_flip flip[8];	/* touchpad Y fields, origin at the bottom */
++
++	/* keyboard backlight */
++	struct mutex kbl_lock;		/* the fields below; the HID objects live while kbl_ready */
++	struct dentry *dbg_file;
++	struct led_classdev led;
++	bool led_registered, kbl_ready;
++	unsigned int kbl_value;		/* 0..100 */
++	int kbl_on;			/* what the accessory was told last, -1: nothing yet */
++	struct aid_feature kbl_level, kbl_fade, kbl_enable, kbl_en_fade;
++	unsigned int n_flip;
++	int kbd_enabled;
++
++	/* iAP2, session thread only */
++	u8 iap_rx[512];
++	size_t iap_rx_len;
++	u8 iap_msg[512];
++	size_t iap_msg_len;
++	struct aid_pkt iap_out[8];
++	unsigned int iap_out_n;
++	u8 iap_seq, iap_their, iap_sid;
++	bool iap_up, iap_started;
++
++	unsigned int fails, resets;	/* since the accessory was connected */
++	/* statistics */
++	unsigned int n_polls, n_frames, n_reports, n_wakes, n_errors, n_resets, n_sessions;
++};
++
++static bool aid_active(struct apple_aid *aid)
++{
++	return test_bit(AID_RUN, &aid->flags) && !test_bit(AID_RESTART, &aid->flags) &&
++	       !kthread_should_stop();
++}
++
++/* ---------------------------------------------------------------------- */
++/* ID bus commands                                                          */
++
++static int aid_cmd(struct apple_aid *aid, const u8 *tx, unsigned int txlen, u8 *rx,
++		   unsigned int rxlen, unsigned int tries)
++{
++	int ret = -EIO;
++
++	while (tries--) {
++		ret = apple_orion_idbus_xfer(aid->orion, tx, txlen, rx, rxlen, 100);
++		if (!ret)
++			return 0;
++		if (!aid_active(aid))
++			return -ESHUTDOWN;
++		apple_orion_idbus_break(aid->orion);
++		aid_sleep(10);
++	}
++	return ret;
++}
++
++static int aid_string(struct apple_aid *aid, u8 idx, char *out, size_t size)
++{
++	u8 tx[6] = { AID_CMD_STRING, idx, 0, 0, 0, 0x1f }, more = 0xff, rx[32];
++	unsigned int i;
++	size_t n = 0;
++	int ret;
++
++	ret = aid_cmd(aid, tx, sizeof(tx), rx, sizeof(rx), 5);
++	for (i = 0; i < 8 && !ret && rx[0] == AID_CMD_STRING + 1; i++) {
++		size_t k = strnlen((char *)&rx[1], 31);
++
++		k = min(k, size - 1 - n);
++		memcpy(out + n, &rx[1], k);
++		n += k;
++		if (!rx[31] || !k || n >= size - 1 || !aid_active(aid))
++			break;
++		ret = aid_cmd(aid, &more, 1, rx, sizeof(rx), 5);
++	}
++	out[n] = 0;
++	return ret;
++}
++
++static int aid_identify(struct apple_aid *aid)
++{
++	static const struct { u8 cmd, rxlen; } extra[] = {
++		{ 0x76, 11 }, { 0x78, 21 }, { 0x7a, 21 }, { 0x82, 7 },
++	};
++	char maker[40], model[40], name[40];
++	u8 rx[32];
++	unsigned int i;
++	int ret;
++
++	/* the order iPadOS uses; the answers to 76..82 are not needed here */
++	ret = aid_string(aid, 0, maker, sizeof(maker));
++	if (ret)
++		return ret;
++	aid_cmd(aid, &extra[0].cmd, 1, rx, extra[0].rxlen, 3);
++	aid_string(aid, 1, model, sizeof(model));
++	aid_cmd(aid, &extra[1].cmd, 1, rx, extra[1].rxlen, 3);
++	aid_string(aid, 2, name, sizeof(name));
++	for (i = 2; i < ARRAY_SIZE(extra); i++)
++		aid_cmd(aid, &extra[i].cmd, 1, rx, extra[i].rxlen, 3);
++
++	dev_info(aid->dev, "ID bus accessory \"%s\" (%s, %s)\n", name, maker, model);
++	return 0;
++}
++
++static int aid_endpoints(struct apple_aid *aid)
++{
++	u8 tx[2] = { AID_CMD_INFO }, rx[4];
++	unsigned int i;
++	int ret;
++
++	ret = aid_cmd(aid, tx, 1, rx, 3, 20);
++	if (ret)
++		return ret;
++	if (rx[0] != AID_CMD_INFO + 1)
++		return -EPROTO;
++
++	aid->n_ep = min_t(unsigned int, rx[2], AID_MAX_EP);
++	aid->ep_hid = aid->ep_auth = aid->ep_iap = aid->ep_ea = aid->ep_pd = -1;
++	for (i = 0; i < aid->n_ep; i++) {
++		tx[0] = AID_CMD_EP_INFO;
++		tx[1] = i;
++		ret = aid_cmd(aid, tx, 2, rx, 4, 5);
++		if (ret)
++			return ret;
++		if (rx[0] != AID_CMD_EP_INFO + 1)
++			return -EPROTO;
++		aid->ep_fn[i] = get_unaligned_be16(&rx[2]);
++		switch (aid->ep_fn[i]) {
++		case AID_FN_HID:
++			if (aid->ep_hid < 0)
++				aid->ep_hid = i;
++			break;
++		case AID_FN_AUTH:
++			aid->ep_auth = i;
++			break;
++		case AID_FN_IAP:
++			aid->ep_iap = i;
++			break;
++		case AID_FN_EA:
++			aid->ep_ea = i;
++			break;
++		case AID_FN_PD:
++			aid->ep_pd = i;
++			break;
++		}
++	}
++	dev_info(aid->dev, "bulk data: %u endpoints, functions %*ph\n", aid->n_ep,
++		 (int)(2 * aid->n_ep), aid->ep_fn);
++	return 0;
++}
++
++/* ---------------------------------------------------------------------- */
++/* Bulk data                                                                */
++
++/* One BB poll; io_lock held. -ETIMEDOUT: nothing to read. */
++static int aid_read(struct apple_aid *aid, struct aid_frame *fr, unsigned int timeout_ms)
++{
++	u8 tx[3] = { AID_CMD_READ, aid->rseq, AID_RX_DATA }, rx[AID_RX];
++	int ret;
++
++	aid->n_polls++;
++	ret = apple_orion_idbus_xfer(aid->orion, tx, sizeof(tx), rx, AID_RX, timeout_ms);
++	if (ret)
++		return ret;
++	if (rx[0] == AID_CMD_ERROR && !rx[3])
++		return -ECONNRESET;
++	if (rx[0] != AID_CMD_READ_DATA || rx[1] != aid->rseq)
++		return -EPROTO;
++
++	aid->rseq++;
++	aid->pending = rx[2] & AID_F_PENDING;
++	fr->cmd = rx[3];
++	fr->ep = rx[4];
++	fr->len = min_t(unsigned int, rx[2] & AID_F_LEN, AID_RX_DATA);
++	memcpy(fr->data, &rx[5], fr->len);
++	aid->n_frames++;
++	return 0;
++}
++
++/*
++ * One command to an endpoint and its (reassembled) answer; io_lock held.
++ * Returns the number of answer bytes or an error; -ECONNRESET if the
++ * accessory dropped the bulk data session.
++ */
++static int aid_command(struct apple_aid *aid, u8 epcmd, u8 ep, const u8 *payload, size_t plen,
++		       u8 *rcmd, u8 *out, size_t size)
++{
++	u8 tx[6 + AID_MAX_PAYLOAD], rx[AID_RX];
++	unsigned int txlen, frag, tries, k;
++	size_t n = 0;
++	int ret;
++
++	if (plen > AID_MAX_PAYLOAD)
++		return -EMSGSIZE;
++	if (!aid->up)
++		return -ENODEV;
++
++	tx[0] = AID_CMD_XFER;
++	tx[1] = aid->cseq;
++	tx[2] = plen;
++	tx[3] = AID_RX_DATA;
++	tx[4] = epcmd;
++	tx[5] = ep;
++	if (plen)
++		memcpy(&tx[6], payload, plen);
++	txlen = 6 + plen;
++
++	for (frag = 0; frag < 64; frag++) {
++		for (tries = 0; tries < 8; tries++) {
++			ret = apple_orion_idbus_xfer(aid->orion, tx, txlen, rx, AID_RX,
++						     (AID_RX + txlen) / 2 + 100);
++			if (!ret)
++				break;
++			if (!test_bit(AID_RUN, &aid->flags))
++				return -ESHUTDOWN;
++			apple_orion_idbus_break(aid->orion);
++			if (ret == -ECANCELED) {
++				/* the accessory wants to be read first */
++				for (k = 0; k < 4 && aid->stash_n < ARRAY_SIZE(aid->stash); k++) {
++					if (aid_read(aid, &aid->stash[aid->stash_n], 131))
++						break;
++					aid->stash_n++;
++					if (!aid->pending)
++						break;
++				}
++				wake_up(&aid->wq);
++			}
++			aid_sleep(10);
++		}
++		if (ret) {
++			aid->n_errors++;
++			return ret;
++		}
++		if (rx[0] == AID_CMD_ERROR)
++			return rx[3] ? -EPROTO : -ECONNRESET;
++		if (rx[0] != AID_CMD_XFER_DATA || rx[1] != aid->cseq)
++			return -EPROTO;
++
++		aid->cseq++;
++		aid->pending = rx[2] & AID_F_PENDING;
++		if (rcmd)
++			*rcmd = rx[3];
++		k = min_t(unsigned int, rx[2] & AID_F_LEN, AID_RX_DATA);
++		if (out && n < size)
++			memcpy(out + n, &rx[5], min_t(size_t, k, size - n));
++		n += k;
++		if (!(rx[2] & AID_F_MORE))
++			return min(n, size);
++
++		tx[0] = AID_CMD_XFER_MORE;
++		tx[1] = aid->cseq;
++		tx[2] = AID_RX_DATA;
++		txlen = 3;
++	}
++	return -EPROTO;
++}
++
++static int aid_command_locked(struct apple_aid *aid, u8 epcmd, int ep, const u8 *payload,
++			      size_t plen, u8 *rcmd, u8 *out, size_t size)
++{
++	int ret;
++
++	if (ep < 0)
++		return -ENODEV;
++	mutex_lock(&aid->io_lock);
++	ret = aid_command(aid, epcmd, ep, payload, plen, rcmd, out, size);
++	mutex_unlock(&aid->io_lock);
++	if (ret == -ECONNRESET) {
++		set_bit(AID_RESTART, &aid->flags);
++		wake_up(&aid->wq);
++	}
++	return ret;
++}
++
++/* ---------------------------------------------------------------------- */
++/* MFi authentication coprocessor behind the I2C tunnel                     */
++
++static int aid_i2c_write(struct apple_aid *aid, u8 reg, const u8 *data, size_t n)
++{
++	u8 pl[3 + 24], st[4], rcmd = 0;
++	unsigned int i;
++	int ret;
++
++	if (n > 24)
++		return -EINVAL;
++	pl[0] = AID_AUTHCP_ADDR;
++	pl[1] = 0;
++	pl[2] = reg;
++	if (n)
++		memcpy(&pl[3], data, n);
++
++	for (i = 0; i < 40 && aid_active(aid); i++) {
++		ret = aid_command_locked(aid, AID_AUTH_I2C, aid->ep_auth, pl, 3 + n, &rcmd,
++					 st, sizeof(st));
++		if (ret < 0)
++			return ret;
++		if (rcmd == AID_AUTH_I2C_DATA && ret >= 1 && (st[0] & AID_I2C_OK))
++			return 0;
++		usleep_range(2000, 3000);
++	}
++	return -EIO;
++}
++
++static int aid_i2c_read(struct apple_aid *aid, u8 reg, u8 *buf, size_t n)
++{
++	u8 pl[2] = { AID_AUTHCP_ADDR, n }, rcmd = 0;
++	unsigned int i;
++	u8 *tmp;
++	int ret;
++
++	ret = aid_i2c_write(aid, reg, NULL, 0);
++	if (ret)
++		return ret;
++	aid_sleep(10);
++
++	tmp = kmalloc(n + 1, GFP_KERNEL);
++	if (!tmp)
++		return -ENOMEM;
++	ret = -EIO;
++	for (i = 0; i < 40 && aid_active(aid); i++) {
++		ret = aid_command_locked(aid, AID_AUTH_I2C, aid->ep_auth, pl, 2, &rcmd, tmp, n + 1);
++		if (ret < 0)
++			break;
++		if (rcmd == AID_AUTH_I2C_DATA && ret >= 1 && (tmp[0] & AID_I2C_OK)) {
++			ret--;
++			memcpy(buf, tmp + 1, ret);
++			break;
++		}
++		ret = -EIO;
++		usleep_range(2000, 3000);
++	}
++	kfree(tmp);
++	return ret;
++}
++
++/*
++ * Read the certificate and let the coprocessor sign a random challenge.
++ * Nothing is verified: the accessory only has to see the reads before it
++ * starts iAP2.
++ */
++static int aid_authenticate(struct apple_aid *aid)
++{
++	unsigned int cert_len, sig_len, off;
++	u8 b[32], chal[20], *page;
++	int ret;
++
++	if (aid->ep_auth < 0)
++		return 0;
++
++	ret = aid_command_locked(aid, AID_AUTH_OTP, aid->ep_auth, NULL, 0, NULL, b, sizeof(b));
++	if (ret < 0)
++		return ret;
++	ret = aid_i2c_read(aid, AUTHCP_VERSION, b, 8);
++	if (ret < 0)
++		return ret;
++	dev_info(aid->dev, "MFi coprocessor: version %*ph\n", ret, b);
++	ret = aid_i2c_read(aid, AUTHCP_INFO, b, 31);
++	if (ret < 0)
++		return ret;
++
++	ret = aid_i2c_read(aid, AUTHCP_CERT_LEN, b, 2);
++	if (ret < 2)
++		return ret < 0 ? ret : -EIO;
++	cert_len = get_unaligned_be16(b);
++	if (cert_len > 1280)	/* ten pages, registers 0x31..0x3a */
++		return -EPROTO;
++
++	page = kmalloc(128, GFP_KERNEL);
++	if (!page)
++		return -ENOMEM;
++	for (off = 0; off < cert_len; off += 128) {
++		ret = aid_i2c_read(aid, AUTHCP_CERT + off / 128, page,
++				   min(128u, cert_len - off));
++		if (ret < 0)
++			goto out;
++	}
++
++	put_unaligned_be16(sizeof(chal), b);
++	get_random_bytes(chal, sizeof(chal));
++	b[2] = 1;
++	ret = aid_i2c_write(aid, AUTHCP_CHAL_LEN, b, 2);
++	if (!ret)
++		ret = aid_i2c_write(aid, AUTHCP_CHAL, chal, sizeof(chal));
++	if (!ret)
++		ret = aid_i2c_write(aid, AUTHCP_CONTROL, &b[2], 1);
++	if (ret)
++		goto out;
++	aid_sleep(250);
++
++	ret = aid_i2c_read(aid, AUTHCP_CONTROL, b, 1);
++	if (ret < 1) {
++		ret = ret < 0 ? ret : -EIO;
++		goto out;
++	}
++	ret = aid_i2c_read(aid, AUTHCP_SIG_LEN, &b[2], 2);
++	if (ret < 2) {
++		ret = ret < 0 ? ret : -EIO;
++		goto out;
++	}
++	sig_len = get_unaligned_be16(&b[2]);
++	if (!sig_len || sig_len > 128) {
++		dev_warn(aid->dev, "MFi coprocessor: no signature (status 0x%02x, length %u)\n",
++			 b[0], sig_len);
++		ret = -EPROTO;
++		goto out;
++	}
++	ret = aid_i2c_read(aid, AUTHCP_SIG, page, sig_len);
++	if (ret < 0)
++		goto out;
++	ret = aid_i2c_read(aid, AUTHCP_ERROR, &b[1], 1);
++	if (ret < 0)
++		goto out;
++
++	dev_info(aid->dev,
++		 "MFi coprocessor: certificate %u bytes, signature %u bytes, status 0x%02x, error %u\n",
++		 cert_len, sig_len, b[0], b[1]);
++	ret = 0;
++out:
++	kfree(page);
++	return ret;
++}
++
++/* ---------------------------------------------------------------------- */
++/* iAP2: just enough of the device side that the accessory goes on          */
++
++static u8 iap_sum(const u8 *p, size_t n)
++{
++	u8 s = 0;
++
++	while (n--)
++		s += *p++;
++	return -s;
++}
++
++static void iap_queue(struct apple_aid *aid, const u8 *p, size_t n)
++{
++	struct aid_pkt *pkt;
++
++	if (aid->iap_out_n >= ARRAY_SIZE(aid->iap_out) || n > sizeof(pkt->data)) {
++		dev_warn(aid->dev, "iAP2: dropped an outgoing packet\n");
++		return;
++	}
++	pkt = &aid->iap_out[aid->iap_out_n++];
++	pkt->len = n;
++	memcpy(pkt->data, p, n);
++}
++
++static void iap_packet(struct apple_aid *aid, u8 ctl, const u8 *payload, size_t n, u8 sid,
++		       bool new_seq)
++{
++	u8 p[40];
++	size_t len = 9 + (n ? n + 1 : 0);
++
++	if (len > sizeof(p))
++		return;
++	if (new_seq)
++		aid->iap_seq++;
++	p[0] = 0xff;
++	p[1] = 0x5a;
++	put_unaligned_be16(len, &p[2]);
++	p[4] = ctl;
++	p[5] = aid->iap_seq;
++	p[6] = aid->iap_their;
++	p[7] = sid;
++	p[8] = iap_sum(p, 8);
++	if (n) {
++		memcpy(&p[9], payload, n);
++		p[9 + n] = iap_sum(payload, n);
++	}
++	iap_queue(aid, p, len);
++}
++
++static void iap_message(struct apple_aid *aid, u16 id)
++{
++	u8 m[6] = { 0x40, 0x40, 0, 6 };
++
++	put_unaligned_be16(id, &m[4]);
++	iap_packet(aid, IAP2_ACK, m, sizeof(m), aid->iap_sid, true);
++}
++
++static void iap_ident(struct apple_aid *aid, const u8 *m, size_t len)
++{
++	size_t o = 6;
++
++	/* parameters: length (with the 4 byte header), ID, data; 0 = name */
++	while (o + 4 <= len) {
++		size_t l = get_unaligned_be16(m + o);
++
++		if (l < 4 || o + l > len)
++			break;
++		if (!get_unaligned_be16(m + o + 2)) {
++			dev_info(aid->dev, "iAP2: identified as \"%.*s\"\n", (int)(l - 4),
++				 m + o + 4);
++			break;
++		}
++		o += l;
++	}
++}
++
++static void iap_messages(struct apple_aid *aid)
++{
++	u8 *m = aid->iap_msg;
++
++	while (aid->iap_msg_len >= 6) {
++		size_t len = get_unaligned_be16(m + 2);
++		u16 id = get_unaligned_be16(m + 4);
++
++		if (m[0] != 0x40 || m[1] != 0x40 || len < 6 || len > sizeof(aid->iap_msg)) {
++			aid->iap_msg_len = 0;
++			return;
++		}
++		if (aid->iap_msg_len < len)
++			return;
++
++		dev_dbg(aid->dev, "iAP2: message 0x%04x, %zu bytes\n", id, len);
++		if (id == IAP2_MSG_IDENT) {
++			iap_ident(aid, m, len);
++			iap_message(aid, IAP2_MSG_IDENT_OK);
++		}
++		/* StartPowerUpdates (0xae00) and the rest: iPadOS answers nothing either */
++		aid->iap_msg_len -= len;
++		memmove(m, m + len, aid->iap_msg_len);
++	}
++}
++
++static void iap_rx_packet(struct apple_aid *aid, const u8 *p, size_t len)
++{
++	u8 ctl = p[4], seq = p[5], sid = p[7];
++	const u8 *pl = p + 9;
++	size_t n = len > 10 ? len - 10 : 0;
++	unsigned int i;
++
++	if (iap_sum(p, 8) != p[8] || (n && iap_sum(pl, n) != pl[n])) {
++		dev_warn(aid->dev, "iAP2: checksum error\n");
++		return;
++	}
++
++	if (ctl & IAP2_SYN) {
++		u8 syn[40];
++
++		if (n < 10 || n > sizeof(syn) - 10)
++			return;
++		aid->iap_their = seq;
++		/* session entries: ID, type (0 = control), version */
++		for (i = 10; i + 3 <= n; i += 3)
++			if (!pl[i + 1])
++				aid->iap_sid = pl[i];
++		/*
++		 * Answer with the same parameters and our receive limits:
++		 * outstanding packets as iPadOS states them, the packet
++		 * length that fits the receive buffer (iPadOS: 0xffff).
++		 */
++		memcpy(syn, pl, n);
++		syn[1] = 0x7f;
++		put_unaligned_be16(sizeof(aid->iap_rx), &syn[2]);
++		iap_packet(aid, IAP2_SYN | IAP2_ACK, syn, n, 0, true);
++		aid->iap_up = true;
++		aid->iap_started = false;
++		aid->iap_msg_len = 0;
++		return;
++	}
++
++	if (!n) {
++		/* the ACK of our SYN+ACK: the link is up */
++		if (aid->iap_up && !aid->iap_started) {
++			aid->iap_started = true;
++			/*
++			 * The authentication ran through the I2C tunnel. This
++			 * order matters: identification before this message
++			 * makes the accessory reset.
++			 */
++			iap_message(aid, IAP2_MSG_AUTH_OK);
++			iap_message(aid, IAP2_MSG_START_IDENT);
++		}
++		return;
++	}
++
++	if (seq == aid->iap_their) {
++		/* a retransmission: acknowledge it again */
++		iap_packet(aid, IAP2_ACK, NULL, 0, 0, false);
++		return;
++	}
++	aid->iap_their = seq;
++	iap_packet(aid, IAP2_ACK, NULL, 0, 0, false);
++
++	if (sid != aid->iap_sid)
++		return;
++	if (aid->iap_msg_len + n > sizeof(aid->iap_msg)) {
++		aid->iap_msg_len = 0;
++		return;
++	}
++	memcpy(aid->iap_msg + aid->iap_msg_len, pl, n);
++	aid->iap_msg_len += n;
++	iap_messages(aid);
++}
++
++static void iap_feed(struct apple_aid *aid, const u8 *data, size_t n)
++{
++	static const u8 detect[6] = { 0xff, 0x55, 0x02, 0x00, 0xee, 0x10 };
++	u8 *b = aid->iap_rx;
++	size_t len, drop;
++
++	if (aid->iap_rx_len + n > sizeof(aid->iap_rx))
++		aid->iap_rx_len = 0;
++	memcpy(b + aid->iap_rx_len, data, n);
++	aid->iap_rx_len += n;
++
++	while (aid->iap_rx_len >= 2) {
++		drop = 1;
++		if (b[0] == 0xff && b[1] == 0x55) {
++			if (aid->iap_rx_len < sizeof(detect))
++				return;
++			if (!memcmp(b, detect, sizeof(detect))) {
++				dev_info(aid->dev, "iAP2: detect from the accessory\n");
++				aid->iap_up = false;
++				aid->iap_seq = 0x2a;
++				iap_queue(aid, detect, sizeof(detect));
++				drop = sizeof(detect);
++			}
++		} else if (b[0] == 0xff && b[1] == 0x5a) {
++			if (aid->iap_rx_len < 9)
++				return;
++			len = get_unaligned_be16(b + 2);
++			if (len >= 9 && len <= sizeof(aid->iap_rx)) {
++				if (aid->iap_rx_len < len)
++					return;
++				iap_rx_packet(aid, b, len);
++				drop = len;
++			} else {
++				dev_warn_ratelimited(aid->dev, "iAP2: packet length %zu dropped\n",
++						     len);
++			}
++		}
++		aid->iap_rx_len -= drop;
++		memmove(b, b + drop, aid->iap_rx_len);
++	}
++}
++
++/* Send what the iAP2 code queued; session thread */
++static int iap_flush(struct apple_aid *aid)
++{
++	unsigned int i;
++	int ret = 0;
++
++	for (i = 0; i < aid->iap_out_n && ret != -ECONNRESET && ret != -ESHUTDOWN; i++) {
++		ret = aid_command_locked(aid, AID_IAP_SEND, aid->ep_iap, aid->iap_out[i].data,
++					 aid->iap_out[i].len, NULL, NULL, 0);
++		if (ret < 0)
++			dev_warn_ratelimited(aid->dev, "iAP2: send failed: %d\n", ret);
++	}
++	aid->iap_out_n = 0;
++	return ret < 0 ? ret : 0;
++}
++
++/* ---------------------------------------------------------------------- */
++/* HID                                                                      */
++
++static int aid_hid_parse(struct hid_device *hid)
++{
++	struct apple_aid *aid = hid->driver_data;
++
++	return hid_parse_report(hid, aid->desc + 5, aid->desc_len - 5);
++}
++
++static int aid_hid_raw_request(struct hid_device *hid, unsigned char reportnum, __u8 *buf,
++			       size_t len, unsigned char rtype, int reqtype)
++{
++	struct apple_aid *aid = hid->driver_data;
++	u8 pl[AID_MAX_PAYLOAD], rcmd = 0;
++	size_t off = reportnum ? 0 : 1;
++	int ret;
++
++	if (!len)
++		return -EINVAL;
++	pl[0] = rtype + 1;	/* IOHIDReportType + 1: input 1, output 2, feature 3 */
++	pl[1] = reportnum;
++
++	switch (reqtype) {
++	case HID_REQ_GET_REPORT:
++		/*
++		 * The Combo Touch never answers a GetReport for its input
++		 * reports and its other feature reports, and then hangs until
++		 * it announces itself again. Only the keyboard power report
++		 * is known to be readable.
++		 */
++		if (rtype != HID_FEATURE_REPORT || !aid->kbd_power_id ||
++		    reportnum != aid->kbd_power_id)
++			return -EOPNOTSUPP;
++		ret = aid_command_locked(aid, AID_HID_GET_REPORT, aid->ep_hid, pl, 2, &rcmd,
++					 buf + off, len - off);
++		if (ret < 0)
++			return ret;
++		if (rcmd != AID_HID_REPORT_DATA)
++			return -EIO;
++		return ret + off;
++	case HID_REQ_SET_REPORT:
++		/* type, ID, report bytes (with the ID if the report is numbered) */
++		if (len - off > sizeof(pl) - 2)
++			return -EMSGSIZE;
++		memcpy(&pl[2], buf + off, len - off);
++		ret = aid_command_locked(aid, AID_HID_SET_REPORT, aid->ep_hid, pl,
++					 2 + len - off, &rcmd, NULL, 0);
++		return ret < 0 ? ret : len;
++	default:
++		return -EIO;
++	}
++}
++
++static int aid_hid_output_report(struct hid_device *hid, __u8 *buf, size_t len)
++{
++	return aid_hid_raw_request(hid, buf[0], buf, len, HID_OUTPUT_REPORT, HID_REQ_SET_REPORT);
++}
++
++/*
++ * The accessory sends keys only after the host set the keyboard power
++ * feature (iPadOS: KeyboardEnabled). Its input counterpart in the same
++ * report says whether the keyboard is on; that one is not a key and must
++ * not reach the input layer as KEY_POWER.
++ */
++static void aid_keyboard_power(struct apple_aid *aid, struct hid_device *hid)
++{
++	struct hid_report *rep;
++	unsigned int i, j;
++	u8 *buf;
++	int ret;
++
++	list_for_each_entry(rep, &hid->report_enum[HID_FEATURE_REPORT].report_list, list) {
++		for (i = 0; i < rep->maxfield; i++) {
++			struct hid_field *f = rep->field[i];
++
++			if ((f->flags & HID_MAIN_ITEM_CONSTANT) ||
++			    !(f->flags & HID_MAIN_ITEM_VARIABLE))
++				continue;
++			for (j = 0; j < f->maxusage && j < f->report_count; j++) {
++				if (f->usage[j].hid != HID_USAGE_KBD_POWER)
++					continue;
++				buf = hid_alloc_report_buf(rep, GFP_KERNEL);
++				if (!buf)
++					return;
++				f->value[j] = 1;
++				hid_output_report(rep, buf);
++				if (hid_report_len(rep) > sizeof(aid->kbd_set) - 2) {
++					dev_warn(aid->dev, "keyboard power report too long\n");
++					kfree(buf);
++					return;
++				}
++				aid->kbd_set[0] = HID_FEATURE_REPORT + 1;
++				aid->kbd_set[1] = rep->id;
++				aid->kbd_set_len = hid_report_len(rep);
++				memcpy(&aid->kbd_set[2], buf, aid->kbd_set_len);
++				aid->kbd_set_len += 2;
++				kfree(buf);
++				aid->kbd_power_id = rep->id;
++				aid->kbd_retries = 0;
++				ret = aid_command_locked(aid, AID_HID_SET_REPORT, aid->ep_hid,
++							 aid->kbd_set, aid->kbd_set_len, NULL,
++							 NULL, 0);
++				dev_info(aid->dev, "keyboard power feature set (%*ph): %d\n",
++					 (int)aid->kbd_set_len, aid->kbd_set, ret < 0 ? ret : 0);
++				return;
++			}
++		}
++	}
++}
++
++static bool aid_find_feature(struct hid_device *hid, u32 usage, struct aid_feature *ft)
++{
++	struct hid_report *rep;
++	unsigned int i, j;
++
++	list_for_each_entry(rep, &hid->report_enum[HID_FEATURE_REPORT].report_list, list)
++		for (i = 0; i < rep->maxfield; i++) {
++			struct hid_field *f = rep->field[i];
++
++			if (!(f->flags & HID_MAIN_ITEM_VARIABLE))
++				continue;
++			for (j = 0; j < f->maxusage && j < f->report_count; j++)
++				if (f->usage[j].hid == usage) {
++					ft->rep = rep;
++					ft->field = f;
++					ft->idx = j;
++					return true;
++				}
++		}
++	ft->rep = NULL;
++	return false;
++}
++
++static int aid_send_feature(struct apple_aid *aid, struct hid_report *rep)
++{
++	u8 *buf = hid_alloc_report_buf(rep, GFP_KERNEL);
++	int ret;
++
++	if (!buf)
++		return -ENOMEM;
++	hid_output_report(rep, buf);
++	ret = aid_hid_raw_request(rep->device, rep->id, buf, hid_report_len(rep),
++				  HID_FEATURE_REPORT, HID_REQ_SET_REPORT);
++	kfree(buf);
++	return ret < 0 ? ret : 0;
++}
++
++static void aid_feature_set(struct aid_feature *ft, s32 v)
++{
++	if (ft->rep)
++		ft->field->value[ft->idx] = clamp(v, ft->field->logical_minimum,
++						  ft->field->logical_maximum);
++}
++
++/*
++ * Keyboard backlight as iPadOS drives it: level (with a fade time) first,
++ * then "enable" if the light was off; off is "enable" = 0. The accessory
++ * runs the fade itself. Nothing is read back. kbl_lock held.
++ */
++static int aid_kbl_apply(struct apple_aid *aid)
++{
++	struct hid_field *lf = aid->kbl_level.field;
++	unsigned int b = aid->kbl_value;
++	int ret = 0;
++
++	if (!aid->kbl_ready)
++		return 0;
++	if (b) {
++		aid_feature_set(&aid->kbl_level, lf->logical_minimum +
++				(s32)div_s64((s64)(b - 1) * (lf->logical_maximum -
++							     lf->logical_minimum), 99));
++		aid_feature_set(&aid->kbl_fade, 500);
++		ret = aid_send_feature(aid, aid->kbl_level.rep);
++		if (!ret && aid->kbl_on != 1) {
++			aid_feature_set(&aid->kbl_en_fade, 500);
++			aid_feature_set(&aid->kbl_enable, 1);
++			ret = aid_send_feature(aid, aid->kbl_enable.rep);
++		}
++	} else if (aid->kbl_on != 0) {
++		aid_feature_set(&aid->kbl_en_fade, 350);
++		aid_feature_set(&aid->kbl_enable, 0);
++		ret = aid_send_feature(aid, aid->kbl_enable.rep);
++	}
++	if (!ret)
++		aid->kbl_on = !!b;
++	return ret;
++}
++
++static int aid_led_set(struct led_classdev *led, enum led_brightness b)
++{
++	struct apple_aid *aid = container_of(led, struct apple_aid, led);
++	int ret;
++
++	mutex_lock(&aid->kbl_lock);
++	aid->kbl_value = min_t(unsigned int, b, 100);
++	ret = aid_kbl_apply(aid);
++	mutex_unlock(&aid->kbl_lock);
++	return ret;
++}
++
++/*
++ * A HID driver bound: find the backlight features and light up. The report
++ * and field objects belong to the HID core and go away when the driver
++ * unbinds, see aid_hid_stop().
++ */
++static void aid_kbl_bind(struct apple_aid *aid, struct hid_device *hid)
++{
++	int ret;
++
++	mutex_lock(&aid->kbl_lock);
++	aid_find_feature(hid, HID_USAGE_KBL_FADE, &aid->kbl_fade);
++	aid_find_feature(hid, HID_USAGE_KBL_EN_FADE, &aid->kbl_en_fade);
++	aid->kbl_ready = aid_find_feature(hid, HID_USAGE_KBL_LEVEL, &aid->kbl_level) &&
++			 aid_find_feature(hid, HID_USAGE_KBL_ENABLE, &aid->kbl_enable);
++	/* the fade times ride along in the same two reports */
++	if (aid->kbl_fade.rep != aid->kbl_level.rep)
++		aid->kbl_fade.rep = NULL;
++	if (aid->kbl_en_fade.rep != aid->kbl_enable.rep)
++		aid->kbl_en_fade.rep = NULL;
++	aid->kbl_on = -1;
++	ret = aid_kbl_apply(aid);
++	mutex_unlock(&aid->kbl_lock);
++	if (ret)
++		dev_warn(aid->dev, "keyboard backlight: %d\n", ret);
++}
++
++static void aid_kbl_unbind(struct apple_aid *aid)
++{
++	mutex_lock(&aid->kbl_lock);
++	aid->kbl_ready = false;
++	mutex_unlock(&aid->kbl_lock);
++}
++
++/* Offer the LED once; it stays while the driver is bound, also without a keyboard */
++static void aid_kbl_led(struct apple_aid *aid)
++{
++	bool ready;
++	int ret;
++
++	mutex_lock(&aid->kbl_lock);
++	ready = aid->kbl_ready;
++	mutex_unlock(&aid->kbl_lock);
++	if (!ready || aid->led_registered)
++		return;
++
++	aid->led.name = "smartconnector::kbd_backlight";
++	aid->led.max_brightness = 100;
++	aid->led.brightness = aid->kbl_value;
++	aid->led.brightness_set_blocking = aid_led_set;
++	ret = led_classdev_register(aid->dev, &aid->led);
++	if (ret)
++		dev_warn(aid->dev, "keyboard backlight LED: %d\n", ret);
++	else
++		aid->led_registered = true;
++}
++
++/* The touchpad counts Y from the bottom edge; note where the Y fields are. */
++static void aid_find_y(struct apple_aid *aid, struct hid_device *hid)
++{
++	struct hid_report *rep;
++	unsigned int i, j;
++
++	aid->n_flip = 0;
++	list_for_each_entry(rep, &hid->report_enum[HID_INPUT_REPORT].report_list, list) {
++		for (i = 0; i < rep->maxfield; i++) {
++			struct hid_field *f = rep->field[i];
++
++			if (f->application != HID_DG_TOUCHPAD || f->report_size > 16 ||
++			    f->logical_maximum <= 0 || f->logical_minimum || !rep->id)
++				continue;
++			for (j = 0; j < f->maxusage && j < f->report_count; j++) {
++				struct aid_flip *fl = &aid->flip[aid->n_flip];
++
++				if (f->usage[j].hid != HID_GD_Y ||
++				    aid->n_flip >= ARRAY_SIZE(aid->flip))
++					continue;
++				fl->id = rep->id;
++				fl->offset = f->report_offset + j * f->report_size;
++				fl->size = f->report_size;
++				fl->max = f->logical_maximum;
++				aid->n_flip++;
++			}
++		}
++	}
++}
++
++static void aid_flip_y(struct apple_aid *aid, u8 *p, size_t n)
++{
++	unsigned int i, k;
++
++	for (i = 0; i < aid->n_flip; i++) {
++		const struct aid_flip *fl = &aid->flip[i];
++		u32 v = 0;
++
++		if (fl->id != p[0] || 8 * (n - 1) < fl->offset + fl->size)
++			continue;
++		for (k = 0; k < fl->size; k++)
++			if (p[1 + (fl->offset + k) / 8] & BIT((fl->offset + k) % 8))
++				v |= BIT(k);
++		v = v > fl->max ? 0 : fl->max - v;
++		for (k = 0; k < fl->size; k++) {
++			u8 *b = &p[1 + (fl->offset + k) / 8], m = BIT((fl->offset + k) % 8);
++
++			*b = (v & BIT(k)) ? *b | m : *b & ~m;
++		}
++	}
++}
++
++static int aid_hid_start(struct hid_device *hid)
++{
++	struct apple_aid *aid = hid->driver_data;
++
++	if (aid->combo_touch)
++		aid_find_y(aid, hid);
++	aid_keyboard_power(aid, hid);
++	aid_kbl_bind(aid, hid);
++	return 0;
++}
++
++static void aid_hid_stop(struct hid_device *hid)
++{
++	struct apple_aid *aid = hid->driver_data;
++
++	aid_kbl_unbind(aid);
++}
++
++static int aid_hid_open(struct hid_device *hid)
++{
++	return 0;
++}
++
++static void aid_hid_close(struct hid_device *hid)
++{
++}
++
++static const struct hid_ll_driver aid_hid_ll_driver = {
++	.start = aid_hid_start,
++	.stop = aid_hid_stop,
++	.open = aid_hid_open,
++	.close = aid_hid_close,
++	.parse = aid_hid_parse,
++	.raw_request = aid_hid_raw_request,
++	.output_report = aid_hid_output_report,
++};
++
++/*
++ * The touchpad of the Combo Touch numbers its contacts with the digitizer
++ * usage "transducer index" (0x38). hid-multitouch looks for "contact
++ * identifier" (0x51), and the HID core only hands a device to it when it
++ * sees that usage. Rewrite the usage in place; true if there was one.
++ */
++static bool aid_fix_touchpad(u8 *d, size_t len)
++{
++	unsigned int page = 0;
++	bool found = false;
++	size_t o = 0;
++
++	while (o < len) {
++		unsigned int size = d[o] & 3, tag = d[o] & 0xfc;
++
++		if (d[o] == 0xfe) {		/* long item */
++			if (o + 2 >= len)
++				break;
++			o += 3 + d[o + 1];
++			continue;
++		}
++		if (size == 3)
++			size = 4;
++		if (o + 1 + size > len)
++			break;
++		if (tag == 0x04 && size)	/* Usage Page */
++			page = size == 1 ? d[o + 1] : get_unaligned_le16(&d[o + 1]);
++		else if (tag == 0x08 && size == 1 && page == 0x0d && d[o + 1] == 0x38) {
++			d[o + 1] = 0x51;
++			found = true;
++		}
++		o += 1 + size;
++	}
++	return found;
++}
++
++/*
++ * The touchpad is a clickpad with one switch, but declares two buttons.
++ * With one button hid-multitouch marks it as a button pad, and user space
++ * then offers a secondary click by two fingers or by area. Turn the second
++ * button bit into padding (same descriptor length).
++ */
++static void aid_fix_buttons(u8 *d, size_t len)
++{
++	static const u8 two[] = { 0x05, 0x09, 0x19, 0x01, 0x29, 0x02, 0x95, 0x02, 0x75, 0x01,
++				  0x81, 0x02, 0x95, 0x06, 0x81, 0x01 };
++	static const u8 one[] = { 0x05, 0x09, 0x19, 0x01, 0x29, 0x01, 0x95, 0x01, 0x75, 0x01,
++				  0x81, 0x02, 0x95, 0x07, 0x81, 0x01 };
++	size_t o;
++
++	for (o = 0; o + sizeof(two) <= len; o++)
++		if (!memcmp(d + o, two, sizeof(two))) {
++			memcpy(d + o, one, sizeof(one));
++			return;
++		}
++}
++
++/*
++ * Logitech Combo Touch (046d:d111), consumer keys that mean something else
++ * than they say: the key at the top left, where a keyboard has Escape, sends
++ * "Menu" (0x40), and the lock key at the top right sends "Power" (0x30),
++ * which iPadOS takes as "lock the screen". Replace the short usage item by
++ * another usage item; returns the new length.
++ */
++static size_t aid_fix_usage(u8 *d, size_t len, size_t size, u8 usage, const u8 *item,
++			    size_t ilen)
++{
++	unsigned int page = 0;
++	size_t o = 0;
++
++	while (o < len) {
++		unsigned int isize = d[o] & 3, tag = d[o] & 0xfc;
++
++		if (d[o] == 0xfe) {
++			if (o + 2 >= len)
++				break;
++			o += 3 + d[o + 1];
++			continue;
++		}
++		if (isize == 3)
++			isize = 4;
++		if (o + 1 + isize > len)
++			break;
++		if (tag == 0x04 && isize)
++			page = isize == 1 ? d[o + 1] : get_unaligned_le16(&d[o + 1]);
++		else if (tag == 0x08 && isize == 1 && page == 0x0c && d[o + 1] == usage) {
++			if (len + ilen - 2 > size)
++				break;
++			memmove(d + o + ilen, d + o + 2, len - o - 2);
++			memcpy(d + o, item, ilen);
++			return len + ilen - 2;
++		}
++		o += 1 + isize;
++	}
++	return len;
++}
++
++static int aid_hid_add(struct apple_aid *aid)
++{
++	struct hid_device *hid;
++	u8 rcmd = 0, *desc;
++	/* Usage (Keyboard: Escape) and Usage (Consumer: AL Terminal Lock/Screensaver) */
++	static const u8 escape[] = { 0x0b, 0x29, 0x00, 0x07, 0x00 };
++	static const u8 lock[] = { 0x0a, 0x9e, 0x01 };
++	bool touchpad = false;
++	size_t n;
++	int ret;
++
++	if (aid->ep_hid < 0)
++		return 0;
++
++	desc = kmalloc(HID_MAX_DESCRIPTOR_SIZE + 8, GFP_KERNEL);
++	if (!desc)
++		return -ENOMEM;
++	ret = aid_command_locked(aid, AID_HID_GET_DESC, aid->ep_hid, NULL, 0, &rcmd, desc,
++				 HID_MAX_DESCRIPTOR_SIZE);
++	/* a descriptor that fills the buffer was probably cut off */
++	if (ret >= 0 && (rcmd != AID_HID_DESC || ret <= 5 || ret >= HID_MAX_DESCRIPTOR_SIZE))
++		ret = -EPROTO;
++	if (ret < 0) {
++		kfree(desc);
++		return ret;
++	}
++	aid->desc = desc;
++	aid->desc_len = ret;
++	aid->combo_touch = get_unaligned_be16(desc) == 0x046d &&
++			   get_unaligned_be16(desc + 2) == 0xd111;
++	if (aid->combo_touch) {
++		n = ret - 5;
++		touchpad = aid_fix_touchpad(desc + 5, n);
++		if (touchpad)
++			aid_fix_buttons(desc + 5, n);
++		n = aid_fix_usage(desc + 5, n, HID_MAX_DESCRIPTOR_SIZE + 3, 0x40, escape,
++				  sizeof(escape));
++		n = aid_fix_usage(desc + 5, n, HID_MAX_DESCRIPTOR_SIZE + 3, 0x30, lock,
++				  sizeof(lock));
++		aid->desc_len = 5 + n;
++	}
++
++	hid = hid_allocate_device();
++	if (IS_ERR(hid))
++		return PTR_ERR(hid);
++	hid->ll_driver = &aid_hid_ll_driver;
++	hid->driver_data = aid;
++	hid->dev.parent = aid->dev;
++	hid->bus = BUS_HOST;
++	hid->vendor = get_unaligned_be16(desc);
++	hid->product = get_unaligned_be16(desc + 2);
++	hid->country = desc[4];
++	if (touchpad)
++		hid->group = HID_GROUP_MULTITOUCH;
++	snprintf(hid->name, sizeof(hid->name), "Apple Smart Connector %04X:%04X",
++		 hid->vendor, hid->product);
++	snprintf(hid->phys, sizeof(hid->phys), "%s/ep%d", dev_name(aid->dev), aid->ep_hid);
++
++	aid->kbd_power_id = 0;
++	aid->kbd_enabled = -1;
++	aid->n_flip = 0;
++	ret = hid_add_device(hid);
++	if (ret) {
++		dev_err(aid->dev, "HID device failed: %d\n", ret);
++		hid_destroy_device(hid);
++		return ret;
++	}
++	aid->hid = hid;
++	aid_kbl_led(aid);
++	dev_info(aid->dev, "HID %04x:%04x, report descriptor %zu bytes\n", hid->vendor,
++		 hid->product, aid->desc_len - 5);
++	return 0;
++}
++
++static void aid_input(struct apple_aid *aid, const u8 *p, size_t n)
++{
++	if (!n || n > sizeof(aid->inbuf) || !aid->hid)
++		return;
++	aid->n_reports++;
++	if (aid->kbd_power_id && p[0] == aid->kbd_power_id) {
++		int on = n > 1 && (p[1] & 1);
++
++		if (on != aid->kbd_enabled)
++			dev_info_ratelimited(aid->dev, "keyboard %s (%*ph)\n",
++					     on ? "enabled" : "disabled", (int)n, p);
++		if (on && aid->kbd_enabled != 1) {
++			/* the backlight setting from before the keyboard was on is lost */
++			mutex_lock(&aid->kbl_lock);
++			aid->kbl_on = -1;
++			aid_kbl_apply(aid);
++			mutex_unlock(&aid->kbl_lock);
++		}
++		aid->kbd_enabled = on;
++		/* the accessory forgot or never took the feature: set it again */
++		if (!on && aid->kbd_set_len && aid->kbd_retries++ < 3)
++			aid_command_locked(aid, AID_HID_SET_REPORT, aid->ep_hid, aid->kbd_set,
++					   aid->kbd_set_len, NULL, NULL, 0);
++		return;
++	}
++	/* the HID core may look at a whole report, also if the accessory sent less */
++	memcpy(aid->inbuf, p, n);
++	memset(aid->inbuf + n, 0, sizeof(aid->inbuf) - n);
++	if (aid->n_flip)
++		aid_flip_y(aid, aid->inbuf, n);
++	hid_safe_input_report(aid->hid, HID_INPUT_REPORT, aid->inbuf, sizeof(aid->inbuf), n, 1);
++}
++
++/* ---------------------------------------------------------------------- */
++/* Session                                                                  */
++
++static void aid_dispatch(struct apple_aid *aid, const struct aid_frame *fr)
++{
++	size_t o = 0;
++
++	if (fr->ep == aid->ep_hid) {
++		switch (fr->cmd) {
++		case AID_HID_INPUT:
++			aid_input(aid, fr->data, fr->len);
++			break;
++		case AID_HID_INPUTS:
++			/* several reports, each behind a length byte that counts itself */
++			while (o < fr->len) {
++				size_t l = fr->data[o];
++
++				if (l < 2 || o + l > fr->len)
++					break;
++				aid_input(aid, &fr->data[o + 1], l - 1);
++				o += l;
++			}
++			break;
++		}
++	} else if (fr->ep == aid->ep_iap) {
++		if (fr->cmd == AID_IAP_RECV)
++			iap_feed(aid, fr->data, fr->len);
++	} else {
++		dev_dbg(aid->dev, "endpoint %u: 0x%02x %*ph\n", fr->ep, fr->cmd, fr->len,
++			fr->data);
++	}
++}
++
++static bool aid_pop_stash(struct apple_aid *aid, struct aid_frame *fr)
++{
++	bool ret = false;
++
++	mutex_lock(&aid->io_lock);
++	if (aid->stash_n) {
++		*fr = aid->stash[0];
++		aid->stash_n--;
++		memmove(&aid->stash[0], &aid->stash[1], aid->stash_n * sizeof(aid->stash[0]));
++		ret = true;
++	}
++	mutex_unlock(&aid->io_lock);
++	return ret;
++}
++
++static int aid_session(struct apple_aid *aid)
++{
++	unsigned long last_data = jiffies;
++	unsigned int errors = 0, cancels = 0;
++	struct aid_frame fr;
++	int ret;
++
++	aid->n_sessions++;
++	ret = aid_identify(aid);
++	if (ret)
++		return ret;
++	ret = aid_endpoints(aid);
++	if (ret)
++		return ret;
++
++	mutex_lock(&aid->io_lock);
++	aid->cseq = aid->rseq = 1;
++	aid->pending = false;
++	aid->stash_n = 0;
++	aid->up = true;
++	mutex_unlock(&aid->io_lock);
++	aid->iap_rx_len = aid->iap_msg_len = aid->iap_out_n = 0;
++	aid->iap_up = aid->iap_started = false;
++
++	/* the order of iPadOS: HID first, the authentication runs behind it */
++	ret = aid_hid_add(aid);
++	if (ret)
++		return ret;
++	if (aid->ep_ea >= 0)
++		aid_command_locked(aid, 0x0d, aid->ep_ea, NULL, 0, NULL, NULL, 0);
++	if (aid->ep_pd >= 0) {
++		aid_command_locked(aid, 0x80, aid->ep_pd, NULL, 0, NULL, NULL, 0);
++		aid_command_locked(aid, 0x07, aid->ep_pd, NULL, 0, NULL, NULL, 0);
++	}
++	ret = aid_authenticate(aid);
++	if (ret) {
++		dev_warn(aid->dev, "MFi coprocessor: %d\n", ret);
++		return ret;
++	}
++
++	while (aid_active(aid)) {
++		while (aid_pop_stash(aid, &fr)) {
++			aid_dispatch(aid, &fr);
++			last_data = jiffies;
++		}
++		if (aid->iap_out_n && !aid->pending) {
++			ret = iap_flush(aid);
++			if (ret == -ECONNRESET || ret == -ESHUTDOWN)
++				return ret;
++			continue;
++		}
++
++		if (!aid->pending && time_after(jiffies, last_data + HZ))
++			wait_event_idle_timeout(aid->wq,
++						test_bit(AID_WAKE, &aid->flags) || aid->stash_n ||
++						!aid_active(aid),
++						msecs_to_jiffies(clamp(aid_idle_gap_ms, 1u, 1000u)));
++		clear_bit(AID_WAKE, &aid->flags);
++
++		mutex_lock(&aid->io_lock);
++		ret = aid_read(aid, &fr, aid->pending ? 131 : clamp(aid_poll_ms, 20u, 500u));
++		if (ret == -ETIMEDOUT)
++			aid->pending = false;
++		mutex_unlock(&aid->io_lock);
++
++		if (!ret) {
++			errors = cancels = 0;
++			aid->fails = aid->resets = 0;
++			last_data = jiffies;
++			aid_dispatch(aid, &fr);
++		} else if (ret == -ECONNRESET) {
++			return ret;
++		} else if (ret != -ETIMEDOUT) {
++			/* a wake-up from the accessory ends the poll: read again at once */
++			apple_orion_idbus_break(aid->orion);
++			/* ... but not for ever if the wake signal is stuck */
++			if (ret == -ECANCELED ? ++cancels > 500 : ++errors > 50)
++				return -EIO;
++		}
++	}
++	return 0;
++}
++
++static void aid_teardown(struct apple_aid *aid)
++{
++	struct hid_device *hid = aid->hid;
++
++	mutex_lock(&aid->io_lock);
++	aid->up = false;
++	mutex_unlock(&aid->io_lock);
++
++	aid_kbl_unbind(aid);
++
++	aid->hid = NULL;
++	if (hid)
++		hid_destroy_device(hid);
++	kfree(aid->desc);
++	aid->desc = NULL;
++}
++
++static int aid_thread(void *data)
++{
++	struct apple_aid *aid = data;
++	int ret;
++
++	while (!kthread_should_stop()) {
++		wait_event_interruptible(aid->wq, kthread_should_stop() ||
++					 test_bit(AID_RUN, &aid->flags));
++		if (kthread_should_stop())
++			break;
++
++		mutex_lock(&aid->session_lock);
++		/* apple_aid_stop() may have come in between: it waits for this lock */
++		if (!test_bit(AID_RUN, &aid->flags)) {
++			mutex_unlock(&aid->session_lock);
++			continue;
++		}
++		clear_bit(AID_RESTART, &aid->flags);
++		ret = aid_session(aid);
++		aid_teardown(aid);
++		mutex_unlock(&aid->session_lock);
++
++		if (!test_bit(AID_RUN, &aid->flags))
++			continue;
++		if (ret == -ECONNRESET || test_bit(AID_RESTART, &aid->flags)) {
++			aid->n_resets++;
++			dev_info_ratelimited(aid->dev, "accessory restarted the session\n");
++			if (++aid->resets < 50) {
++				aid_sleep(50);
++				continue;
++			}
++		}
++		if (ret && ++aid->fails >= 5) {
++			dev_err(aid->dev, "giving up on the ID bus accessory: %d\n", ret);
++			clear_bit(AID_RUN, &aid->flags);
++			continue;
++		}
++		if (ret)
++			aid_sleep(500);
++	}
++	return 0;
++}
++
++void apple_aid_start(struct apple_aid *aid)
++{
++	if (!aid || test_and_set_bit(AID_RUN, &aid->flags))
++		return;
++	aid->fails = aid->resets = 0;
++	wake_up(&aid->wq);
++}
++
++void apple_aid_stop(struct apple_aid *aid)
++{
++	if (!aid)
++		return;
++	clear_bit(AID_RUN, &aid->flags);
++	wake_up(&aid->wq);
++	/* wait until the session is gone */
++	mutex_lock(&aid->session_lock);
++	mutex_unlock(&aid->session_lock);
++}
++
++/* IRQ thread */
++void apple_aid_wake(struct apple_aid *aid)
++{
++	if (!aid)
++		return;
++	aid->n_wakes++;
++	set_bit(AID_WAKE, &aid->flags);
++	wake_up(&aid->wq);
++}
++
++static int aid_stats_show(struct seq_file *s, void *unused)
++{
++	struct apple_aid *aid = s->private;
++
++	seq_printf(s, "run %d up %d sessions %u resets %u fails %u\n",
++		   test_bit(AID_RUN, &aid->flags), aid->up, aid->n_sessions, aid->n_resets,
++		   aid->fails);
++	seq_printf(s, "endpoints hid %d auth %d iap %d ea %d pd %d\n", aid->ep_hid, aid->ep_auth,
++		   aid->ep_iap, aid->ep_ea, aid->ep_pd);
++	seq_printf(s, "iap2 up %d started %d\nkeyboard power report %u enabled %d\n", aid->iap_up,
++		   aid->iap_started, aid->kbd_power_id, aid->kbd_enabled);
++	seq_printf(s, "polls %u frames %u reports %u wakes %u errors %u\n", aid->n_polls,
++		   aid->n_frames, aid->n_reports, aid->n_wakes, aid->n_errors);
++	return 0;
++}
++DEFINE_SHOW_ATTRIBUTE(aid_stats);
++
++struct apple_aid *apple_aid_create(struct apple_orion *orion, struct device *dev,
++				   struct dentry *debugfs)
++{
++	struct apple_aid *aid;
++
++	aid = kzalloc(sizeof(*aid), GFP_KERNEL);
++	if (!aid)
++		return ERR_PTR(-ENOMEM);
++	aid->orion = orion;
++	aid->dev = dev;
++	aid->ep_hid = aid->ep_auth = aid->ep_iap = aid->ep_ea = aid->ep_pd = -1;
++	aid->kbd_enabled = -1;
++	init_waitqueue_head(&aid->wq);
++	mutex_init(&aid->session_lock);
++	mutex_init(&aid->io_lock);
++	mutex_init(&aid->kbl_lock);
++	aid->kbl_value = 50;
++
++	aid->thread = kthread_run(aid_thread, aid, "apple-aid");
++	if (IS_ERR(aid->thread)) {
++		int ret = PTR_ERR(aid->thread);
++
++		kfree(aid);
++		return ERR_PTR(ret);
++	}
++	aid->dbg_file = debugfs_create_file("aid", 0400, debugfs, aid, &aid_stats_fops);
++	return aid;
++}
++
++void apple_aid_destroy(struct apple_aid *aid)
++{
++	if (IS_ERR_OR_NULL(aid))
++		return;
++	debugfs_remove(aid->dbg_file);
++	clear_bit(AID_RUN, &aid->flags);
++	kthread_stop(aid->thread);
++	if (aid->led_registered)
++		led_classdev_unregister(&aid->led);
++	kfree(aid);
++}
+diff --git a/drivers/hid/apple-sc/hsaid.c b/drivers/hid/apple-sc/hsaid.c
+new file mode 100644
+--- /dev/null
++++ b/drivers/hid/apple-sc/hsaid.c
+@@ -0,0 +1,1416 @@
++// SPDX-License-Identifier: GPL-2.0-only OR MIT
++/*
++ * Apple iPad Smart Connector (draft): HSAID link on the UART and the
++ * keyboard's HID endpoints.
++ *
++ * Reconstructed from iPadOS 24B156 (AppleOrion: AppleHSAIDSerial and the
++ * framer AppleHSAIDStateManager; IOAccessoryManager:
++ * IOAccessoryHSAIDBusTransport, IOAccessoryHSAIDBulkData,
++ * IOAccessoryIDBusHIDDevice). Addresses in comments are kernel VAs of that
++ * kernelcache. There is no bus capture: every byte layout here is from
++ * disassembly and has not been seen on the wire.
++ *
++ * Link layer (UART, 1 Mbaud 8N1, one wire, the host hears its own bytes):
++ *   host long:  FF x (P+1), 1E, LEN(be16), SEQ, ACK, CMD, data, CRC
++ *   host ACK:   FF x (P+1), 0E, ACK, CRC
++ *   accessory:  19 ... (long), 09 ACK CRC (short)
++ * LEN counts CMD and data; CRC-8 (0x8c reflected, init 0xff) runs from the
++ * header to the last data byte. Stop and wait: SEQ starts at 0, ACK is the
++ * SEQ of the last good long packet (0xff before the first).
++ *
++ * Protocol: identification 0x80/0x81, bulk data info 0xb0/0xb1 (function
++ * list, endpoint = index), endpoint traffic 0xbd (host), 0xbe (response),
++ * 0xbc (unsolicited), 0xba (error). HID endpoints (functions 2 and 8):
++ * 0x0c get descriptor -> 0x0d {VID be16, PID be16, country, descriptor},
++ * 0x11 input report, 0x22 several reports, 0x01/0x02 get report, 0x10 set
++ * report. Authentication (0x90..0x9d) is not done; whether the keyboard
++ * needs it before it sends HID data is open.
++ */
++#include <linux/bits.h>
++#include <linux/completion.h>
++#include <linux/debugfs.h>
++#include <linux/delay.h>
++#include <linux/device.h>
++#include <linux/hid.h>
++#include <linux/list.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/seq_file.h>
++#include <linux/serdev.h>
++#include <linux/slab.h>
++#include <linux/unaligned.h>
++#include <linux/workqueue.h>
++
++#include "apple-sc.h"
++
++#define HSAID_BAUD		1000000	/* configureUART f6c40c: event 0x33 = 2 * baud */
++#define HSAID_TXBUF		0x800	/* Orion queueTx limit incl. SYNC (f78954) */
++#define HSAID_MAX_RX		0x3f9	/* host receive limit, CMD + data (0xfffffff00980dce4) */
++#define HSAID_MAX_EP		8
++#define HSAID_HDR_HOST		0x0e
++#define HSAID_HDR_ACC		0x09
++#define HSAID_HDR_LONG		0x10
++#define HSAID_HDR_FMT		GENMASK(5, 4)
++#define HSAID_HDR_SEQRESET	BIT(6)
++
++/* Commands (byte 5 of a long packet) */
++#define HSAID_CMD_IDENT		0x80
++#define HSAID_CMD_IDENT_RET	0x81
++#define HSAID_CMD_BD_INFO	0xb0
++#define HSAID_CMD_BD_INFO_RET	0xb1
++#define HSAID_CMD_BD_ERROR	0xba
++#define HSAID_CMD_BD_DATA	0xbc
++#define HSAID_CMD_BD_XFER	0xbd
++#define HSAID_CMD_BD_RESP	0xbe
++
++/* Endpoint commands of IOAccessoryIDBusHIDDevice */
++#define HSAID_EP_GET_REPORT	0x01
++#define HSAID_EP_GET_REPORT_RET	0x02
++#define HSAID_EP_GET_DESC	0x0c
++#define HSAID_EP_GET_DESC_RET	0x0d
++#define HSAID_EP_SET_REPORT	0x10
++#define HSAID_EP_REPORT		0x11
++#define HSAID_EP_REPORTS	0x22
++
++#define HSAID_FN_HID		2	/* "Bulk Data HID" */
++#define HSAID_FN_HID_INPUT	8	/* "Bulk Data HID Input" */
++
++static unsigned int retx_ms = 30;
++module_param(retx_ms, uint, 0644);
++MODULE_PARM_DESC(retx_ms, "Retransmit after this many ms without ACK (iPadOS: 10)");
++
++static unsigned int partial_ms = 20;
++module_param(partial_ms, uint, 0644);
++MODULE_PARM_DESC(partial_ms, "Drop a packet not complete this many ms after its SYNC (iPadOS: 1)");
++
++static unsigned int buserr_ms = 10;
++module_param(buserr_ms, uint, 0644);
++MODULE_PARM_DESC(buserr_ms, "Wait this many ms after a link error (break) before resending");
++
++static unsigned int max_errors = 50;
++module_param(max_errors, uint, 0644);
++MODULE_PARM_DESC(max_errors, "Give the link up after this many errors in a row (iPadOS: no limit)");
++
++static bool echo = true;
++module_param(echo, bool, 0644);
++MODULE_PARM_DESC(echo, "Expect our own bytes back on the shared wire (iPadOS does)");
++
++static unsigned int break_us = 10;
++module_param(break_us, uint, 0644);
++MODULE_PARM_DESC(break_us, "Length of a link break in us (the iPadOS unit is not certain)");
++
++struct hsaid_cmd {
++	struct list_head node;
++	struct completion *acked;	/* completed when the accessory ACKs it */
++	int *status;
++	u16 len;			/* CMD + data */
++	u8 buf[];			/* CMD, data */
++};
++
++struct apple_hsaid;
++
++struct hsaid_ep {
++	struct apple_hsaid *hsaid;
++	u8 id;
++	u16 function;
++	u8 *desc;			/* 0x0d payload: VID, PID, country, descriptor */
++	size_t desc_len;
++	struct hid_device *hid;
++
++	/* one outstanding get report */
++	struct completion req_done;
++	u8 req_cmd;
++	int req_status;
++	u8 *req_buf;
++	size_t req_len;
++};
++
++enum hsaid_rx_state {
++	RX_IDLE, RX_HDR, RX_LENHI, RX_LENLO, RX_BODY, RX_CRC, RX_RESYNC,
++};
++
++struct hsaid_stats {
++	unsigned long tx_data, tx_ack, retx, rx_long, rx_short, rx_ping, rx_dup;
++	unsigned long crc_err, echo_err, echo_timeout, partial, nonsync, bad_hdr;
++	unsigned long bus_err, breaks;
++};
++
++struct apple_hsaid {
++	struct serdev_device *serdev;
++	struct device *dev;
++	struct apple_orion *orion;
++	struct workqueue_struct *wq;
++
++	struct mutex lock;		/* everything below */
++	struct work_struct state_work;
++	bool want_up;
++	unsigned int want_gen, gen;
++	unsigned int want_preamble, want_max_tx;
++	bool up;
++	bool opened;
++	bool suspended;			/* no link until resume */
++	unsigned int preamble;
++	unsigned int max_tx;
++
++	/* ARQ (IOAccessoryHSAIDBusTransport, enable block 0xfffffff00987bc8c) */
++	u8 tx_seq, rx_last, ack_sent;
++	struct list_head txq;
++	struct hsaid_cmd *pending;	/* sent, not ACKed */
++	bool pending_resend;
++	bool bus_err;
++	unsigned int errors;
++	struct delayed_work retx_work;
++	struct delayed_work buserr_work;
++	struct delayed_work partial_work;
++	u32 tx_id;			/* counts transmissions */
++	u32 rx_id;			/* counts received SYNCs */
++	u32 retx_id;			/* tx_id the retransmit timer belongs to */
++	u32 partial_id;			/* tx_id or rx_id of the partial timer */
++	bool partial_echo;
++
++	/* transmission in flight, waiting for its echo */
++	u8 txbuf[HSAID_TXBUF];
++	size_t txlen, echo_idx;
++	bool echoing;
++	bool echo_data;
++	u8 echo_ack;
++	bool own_break;
++
++	/* RX framer (f78b20) */
++	enum hsaid_rx_state rxst;
++	u8 rx[HSAID_MAX_RX + 8];
++	size_t rxi, rxtotal;
++	u8 pkt[HSAID_MAX_RX + 8];	/* CMD + data for dispatch; receive_buf is serialized */
++
++	/* protocol */
++	struct delayed_work info_work;
++	unsigned int info_tries;
++	bool have_info;
++	unsigned int n_ep;
++	struct hsaid_ep ep[HSAID_MAX_EP];
++	struct work_struct hid_work;
++	struct mutex hid_lock;		/* ep[].hid for input reports */
++
++	struct hsaid_stats st;
++	struct dentry *debugfs;
++};
++
++/* ---------------------------------------------------------------------- */
++/* Transmit                                                                */
++
++static size_t hsaid_build_long(struct apple_hsaid *hsaid, u8 *o, const struct hsaid_cmd *c,
++			       u8 seq, u8 ack)
++{
++	size_t h = hsaid->preamble + 1;
++
++	/* TxPacket init 0xfffffff00985f808, setData 0xfffffff0097be408 */
++	memset(o, 0xff, h);
++	o[h] = HSAID_HDR_HOST | HSAID_HDR_LONG;
++	put_unaligned_be16(c->len, &o[h + 1]);
++	o[h + 3] = seq;
++	o[h + 4] = ack;
++	memcpy(&o[h + 5], c->buf, c->len);
++	o[h + 5 + c->len] = apple_sc_crc8(&o[h], c->len + 5);
++	return h + c->len + 6;
++}
++
++static size_t hsaid_build_ack(struct apple_hsaid *hsaid, u8 *o, u8 ack)
++{
++	size_t h = hsaid->preamble + 1;
++
++	/* AckPacket 0xfffffff00985bcbc, setACK 0xfffffff0097b8d4c */
++	memset(o, 0xff, h);
++	o[h] = HSAID_HDR_HOST;
++	o[h + 1] = ack;
++	o[h + 2] = apple_sc_crc8(&o[h], 2);
++	return h + 3;
++}
++
++static void hsaid_bus_error(struct apple_hsaid *hsaid, const char *why);
++static void hsaid_tx_done(struct apple_hsaid *hsaid);
++
++static void hsaid_send_break(struct apple_hsaid *hsaid)
++{
++	/* AppleHSAIDSerial::sendBreak f6d0f4 */
++	hsaid->own_break = true;
++	hsaid->st.breaks++;
++	if (serdev_device_break_ctl(hsaid->serdev, -1) == 0) {
++		udelay(break_us);
++		serdev_device_break_ctl(hsaid->serdev, 0);
++	}
++}
++
++static void hsaid_write(struct apple_hsaid *hsaid, size_t len, bool data, u8 ack)
++{
++	int ret;
++
++	hsaid->tx_id++;
++	hsaid->txlen = len;
++	hsaid->echo_idx = 0;
++	hsaid->echoing = true;
++	hsaid->echo_data = data;
++	hsaid->echo_ack = ack;
++
++	ret = serdev_device_write_buf(hsaid->serdev, hsaid->txbuf, len);
++	if (ret != (int)len) {
++		dev_err_ratelimited(hsaid->dev, "UART write %zu: %d\n", len, ret);
++		hsaid->echoing = false;
++		hsaid_bus_error(hsaid, "write");
++		return;
++	}
++
++	if (!echo) {
++		hsaid_tx_done(hsaid);
++		return;
++	}
++	/* Our bytes come back; give up if they do not (1 us per bit) */
++	hsaid->partial_echo = true;
++	hsaid->partial_id = hsaid->tx_id;
++	mod_delayed_work(hsaid->wq, &hsaid->partial_work,
++			 msecs_to_jiffies(partial_ms + len / 50));
++}
++
++static void hsaid_kick_tx(struct apple_hsaid *hsaid)
++{
++	struct hsaid_cmd *c;
++	size_t len;
++
++	if (!hsaid->up || hsaid->echoing || hsaid->bus_err)
++		return;
++
++	if (hsaid->pending && hsaid->pending_resend) {
++		/* same SEQ, current ACK (generateACK 0xfffffff00980e498) */
++		hsaid->pending_resend = false;
++		hsaid->st.retx++;
++		len = hsaid_build_long(hsaid, hsaid->txbuf, hsaid->pending,
++				       hsaid->tx_seq, hsaid->rx_last);
++		hsaid_write(hsaid, len, true, hsaid->rx_last);
++		return;
++	}
++
++	if (!hsaid->pending && !list_empty(&hsaid->txq)) {
++		/* transmitNextPacket 0xfffffff00980db5c: SEQ incremented first */
++		c = list_first_entry(&hsaid->txq, struct hsaid_cmd, node);
++		list_del(&c->node);
++		hsaid->pending = c;
++		hsaid->tx_seq++;
++		hsaid->st.tx_data++;
++		len = hsaid_build_long(hsaid, hsaid->txbuf, c, hsaid->tx_seq, hsaid->rx_last);
++		hsaid_write(hsaid, len, true, hsaid->rx_last);
++		return;
++	}
++
++	if (hsaid->ack_sent != hsaid->rx_last) {
++		/* transmitACK 0xfffffff00980e1c4 */
++		hsaid->st.tx_ack++;
++		len = hsaid_build_ack(hsaid, hsaid->txbuf, hsaid->rx_last);
++		hsaid_write(hsaid, len, false, hsaid->rx_last);
++	}
++}
++
++/* echo complete (transmitComplete 0xfffffff00987c318) */
++static void hsaid_tx_done(struct apple_hsaid *hsaid)
++{
++	hsaid->echoing = false;
++	cancel_delayed_work(&hsaid->partial_work);
++	hsaid->ack_sent = hsaid->echo_ack;
++	if (hsaid->echo_data && hsaid->pending) {
++		hsaid->retx_id = hsaid->tx_id;
++		mod_delayed_work(hsaid->wq, &hsaid->retx_work, msecs_to_jiffies(retx_ms));
++	}
++	hsaid_kick_tx(hsaid);
++}
++
++static void hsaid_free_cmd(struct hsaid_cmd *c, int status)
++{
++	if (c->status)
++		*c->status = status;
++	if (c->acked)
++		complete(c->acked);
++	kfree(c);
++}
++
++static void hsaid_flush_tx(struct apple_hsaid *hsaid, int status)
++{
++	struct hsaid_cmd *c, *tmp;
++
++	if (hsaid->pending)
++		hsaid_free_cmd(hsaid->pending, status);
++	hsaid->pending = NULL;
++	list_for_each_entry_safe(c, tmp, &hsaid->txq, node) {
++		list_del(&c->node);
++		hsaid_free_cmd(c, status);
++	}
++}
++
++/* Queue a command; lock held. */
++static int hsaid_queue(struct apple_hsaid *hsaid, const u8 *buf, size_t len,
++		       struct completion *acked, int *status)
++{
++	struct hsaid_cmd *c;
++
++	if (!hsaid->up)
++		return -ENOTCONN;
++	/* outputCommand 0xfffffff00987c024: no fragmentation */
++	if (!len || len > hsaid->max_tx || len + hsaid->preamble + 7 > HSAID_TXBUF)
++		return -EMSGSIZE;
++
++	c = kmalloc(struct_size(c, buf, len), GFP_KERNEL);
++	if (!c)
++		return -ENOMEM;
++	c->acked = acked;
++	c->status = status;
++	c->len = len;
++	memcpy(c->buf, buf, len);
++	list_add_tail(&c->node, &hsaid->txq);
++	hsaid_kick_tx(hsaid);
++	return 0;
++}
++
++static void hsaid_received_ack(struct apple_hsaid *hsaid, u8 ack)
++{
++	/* receivedACK 0xfffffff00980e2b4 */
++	if (!hsaid->pending || ack != hsaid->tx_seq)
++		return;
++	cancel_delayed_work(&hsaid->retx_work);
++	hsaid_free_cmd(hsaid->pending, 0);
++	hsaid->pending = NULL;
++	hsaid->pending_resend = false;
++}
++
++static void hsaid_generate_ack(struct apple_hsaid *hsaid)
++{
++	/* a pending packet carries the new ACK, otherwise a short ACK */
++	if (hsaid->pending)
++		hsaid->pending_resend = true;
++	hsaid_kick_tx(hsaid);
++}
++
++static void hsaid_exit_bus_error(struct apple_hsaid *hsaid)
++{
++	/* exitBusError 0xfffffff00980ea04 */
++	if (!hsaid->want_up)
++		return;
++	cancel_delayed_work(&hsaid->buserr_work);
++	hsaid->bus_err = false;
++	if (hsaid->pending)
++		hsaid->pending_resend = true;
++	hsaid_kick_tx(hsaid);
++}
++
++static void hsaid_bus_error(struct apple_hsaid *hsaid, const char *why)
++{
++	/* setBusErrorState block 0xfffffff00987c46c */
++	hsaid->st.bus_err++;
++	dev_dbg(hsaid->dev, "link error: %s\n", why);
++	if (++hsaid->errors >= max_errors) {
++		dev_err(hsaid->dev, "%u link errors in a row (last: %s), giving up\n",
++			hsaid->errors, why);
++		hsaid->errors = 0;
++		hsaid->want_up = false;
++		hsaid->bus_err = true;
++		apple_orion_link_failed(hsaid->orion);
++		return;
++	}
++	if (hsaid->bus_err)
++		return;		/* the timer runs from the first error on */
++	cancel_delayed_work(&hsaid->retx_work);
++	hsaid->bus_err = true;
++	/* drop what is still queued for the wire, then break */
++	serdev_device_write_flush(hsaid->serdev);
++	hsaid->echoing = false;
++	hsaid_send_break(hsaid);
++	queue_delayed_work(hsaid->wq, &hsaid->buserr_work, msecs_to_jiffies(buserr_ms));
++}
++
++/* ---------------------------------------------------------------------- */
++/* Receive                                                                 */
++
++static void hsaid_rx_start(struct apple_hsaid *hsaid)
++{
++	hsaid->rxst = RX_HDR;
++	hsaid->rx_id++;
++	hsaid->partial_echo = false;
++	hsaid->partial_id = hsaid->rx_id;
++	mod_delayed_work(hsaid->wq, &hsaid->partial_work, msecs_to_jiffies(partial_ms));
++}
++
++/* Returns true if rx[0..rxi) holds a complete packet; lock held. */
++static bool hsaid_rx_byte(struct apple_hsaid *hsaid, u8 b)
++{
++	if (hsaid->echoing) {
++		/* state 6 (f79158): compare with what we sent, SYNC included */
++		if (b != hsaid->txbuf[hsaid->echo_idx]) {
++			hsaid->st.echo_err++;
++			hsaid->echoing = false;
++			cancel_delayed_work(&hsaid->partial_work);
++			hsaid->rxst = RX_RESYNC;
++			hsaid_bus_error(hsaid, "echo differs from what was sent");
++			return false;
++		}
++		if (++hsaid->echo_idx == hsaid->txlen) {
++			hsaid->rxst = RX_IDLE;
++			hsaid_tx_done(hsaid);
++		}
++		return false;
++	}
++
++	switch (hsaid->rxst) {
++	case RX_IDLE:
++		if (b == 0xff) {
++			hsaid_rx_start(hsaid);
++		} else if (b == 0x00 && hsaid->own_break) {
++			hsaid->own_break = false;	/* our break read back */
++		} else {
++			hsaid->st.nonsync++;
++			hsaid->rxst = RX_RESYNC;
++			hsaid_bus_error(hsaid, "non-SYNC byte while idle");
++		}
++		break;
++	case RX_HDR:
++		if (b == 0xff)
++			break;
++		if ((b & 0x0f) != HSAID_HDR_ACC) {
++			hsaid->st.bad_hdr++;
++			hsaid->rxst = RX_RESYNC;
++			cancel_delayed_work(&hsaid->partial_work);
++			hsaid_bus_error(hsaid, "invalid header");
++			break;
++		}
++		hsaid->rx[0] = b;
++		hsaid->rxi = 1;
++		if (!(b & HSAID_HDR_FMT)) {
++			hsaid->rxtotal = 3;
++			hsaid->rxst = RX_BODY;
++		} else {
++			hsaid->rxst = RX_LENHI;
++		}
++		break;
++	case RX_LENHI:
++		hsaid->rx[hsaid->rxi++] = b;
++		hsaid->rxst = RX_LENLO;
++		break;
++	case RX_LENLO:
++		hsaid->rx[hsaid->rxi++] = b;
++		hsaid->rxtotal = get_unaligned_be16(&hsaid->rx[1]) + 6;
++		if (hsaid->rxtotal > sizeof(hsaid->rx)) {
++			hsaid->rxst = RX_RESYNC;
++			cancel_delayed_work(&hsaid->partial_work);
++			hsaid_bus_error(hsaid, "packet too long");
++			break;
++		}
++		hsaid->rxst = RX_BODY;
++		break;
++	case RX_BODY:
++		hsaid->rx[hsaid->rxi++] = b;
++		if (hsaid->rxi == hsaid->rxtotal - 1)
++			hsaid->rxst = RX_CRC;
++		break;
++	case RX_CRC:
++		cancel_delayed_work(&hsaid->partial_work);
++		if (apple_sc_crc8(hsaid->rx, hsaid->rxi) != b) {
++			hsaid->st.crc_err++;
++			hsaid->rxst = RX_RESYNC;
++			hsaid_bus_error(hsaid, "invalid CRC");
++			break;
++		}
++		hsaid->rx[hsaid->rxi++] = b;
++		hsaid->rxst = RX_IDLE;
++		return true;
++	case RX_RESYNC:
++		if (b == 0xff)
++			hsaid_rx_start(hsaid);
++		else if (b == 0x00)
++			hsaid->own_break = false;	/* our break read back */
++		break;
++	}
++	return false;
++}
++
++/*
++ * A complete packet in hsaid->rx; lock held. Returns the length of CMD and
++ * data to dispatch (copied to out), or 0.
++ */
++static size_t hsaid_rx_packet(struct apple_hsaid *hsaid, u8 *out)
++{
++	u8 *r = hsaid->rx;
++	size_t len;
++
++	/* receiveData 0xfffffff00987c1d4 */
++	hsaid->errors = 0;
++	if (hsaid->bus_err)
++		hsaid_exit_bus_error(hsaid);	/* not after giving up (want_up) */
++
++	if (!(r[0] & HSAID_HDR_FMT)) {
++		hsaid->st.rx_short++;
++		hsaid_received_ack(hsaid, r[1]);
++		hsaid_kick_tx(hsaid);
++		return 0;
++	}
++	if ((r[0] & HSAID_HDR_FMT) != HSAID_HDR_LONG) {
++		dev_dbg(hsaid->dev, "fragmented packets not supported\n");
++		return 0;
++	}
++
++	/* receiveLongFormPacket 0xfffffff00980e6f8 */
++	len = get_unaligned_be16(&r[1]);
++	if (!(r[0] & HSAID_HDR_SEQRESET) && r[3] != (u8)(hsaid->rx_last + 1)) {
++		hsaid->st.rx_dup++;
++		hsaid->ack_sent = ~hsaid->rx_last;	/* force a fresh ACK */
++		hsaid_generate_ack(hsaid);
++		return 0;
++	}
++	hsaid->rx_last = r[3];
++	hsaid->st.rx_long++;
++	hsaid_received_ack(hsaid, r[4]);
++	hsaid_generate_ack(hsaid);
++
++	if (!len) {
++		hsaid->st.rx_ping++;
++		return 0;
++	}
++	memcpy(out, &r[5], len);
++	return len;
++}
++
++static void hsaid_dispatch(struct apple_hsaid *hsaid, const u8 *p, size_t len,
++			   unsigned int gen);
++
++/* lock held: the packet of link generation gen still belongs to this link */
++static bool hsaid_current(struct apple_hsaid *hsaid, unsigned int gen)
++{
++	return hsaid->up && hsaid->gen == gen;
++}
++
++static size_t hsaid_receive_buf(struct serdev_device *serdev, const u8 *data, size_t count)
++{
++	struct apple_hsaid *hsaid = serdev_device_get_drvdata(serdev);
++	u8 *pkt = hsaid->pkt;
++	unsigned int gen;
++	size_t i = 0, n;
++
++	while (i < count) {
++		n = 0;
++		mutex_lock(&hsaid->lock);
++		if (!hsaid->up) {
++			mutex_unlock(&hsaid->lock);
++			break;
++		}
++		while (i < count && !n)
++			if (hsaid_rx_byte(hsaid, data[i++]))
++				n = hsaid_rx_packet(hsaid, pkt);
++		gen = hsaid->gen;
++		mutex_unlock(&hsaid->lock);
++
++		if (n)
++			hsaid_dispatch(hsaid, pkt, n, gen);
++	}
++
++	return count;
++}
++
++static void hsaid_retx_timeout(struct work_struct *work)
++{
++	struct apple_hsaid *hsaid = container_of(to_delayed_work(work),
++						 struct apple_hsaid, retx_work);
++
++	guard(mutex)(&hsaid->lock);
++	/* stale if the packet was ACKed or something was sent meanwhile */
++	if (hsaid->up && hsaid->pending && !hsaid->echoing && hsaid->retx_id == hsaid->tx_id)
++		hsaid_bus_error(hsaid, "no ACK received");
++}
++
++static void hsaid_buserr_timeout(struct work_struct *work)
++{
++	struct apple_hsaid *hsaid = container_of(to_delayed_work(work),
++						 struct apple_hsaid, buserr_work);
++
++	guard(mutex)(&hsaid->lock);
++	if (hsaid->up && hsaid->bus_err && hsaid->want_up)
++		hsaid_exit_bus_error(hsaid);
++}
++
++static void hsaid_partial_timeout(struct work_struct *work)
++{
++	struct apple_hsaid *hsaid = container_of(to_delayed_work(work),
++						 struct apple_hsaid, partial_work);
++
++	guard(mutex)(&hsaid->lock);
++	if (!hsaid->up)
++		return;
++	if (hsaid->partial_echo) {
++		if (!hsaid->echoing || hsaid->partial_id != hsaid->tx_id)
++			return;		/* stale */
++		hsaid->st.echo_timeout++;
++		hsaid->echoing = false;
++		hsaid->rxst = RX_RESYNC;
++		hsaid_bus_error(hsaid, "no echo of the sent bytes");
++	} else if (hsaid->rxst != RX_IDLE && hsaid->rxst != RX_RESYNC &&
++		   hsaid->partial_id == hsaid->rx_id) {
++		hsaid->st.partial++;
++		hsaid->rxst = RX_RESYNC;
++		hsaid_bus_error(hsaid, "receive timeout");
++	}
++}
++
++/* ---------------------------------------------------------------------- */
++/* Protocol                                                                 */
++
++static void hsaid_send_info(struct apple_hsaid *hsaid)
++{
++	static const u8 info[] = { HSAID_CMD_BD_INFO, 0x00 };
++
++	/* _startIDBusInfoInternal 0xfffffff00984e56c, retried every 100 ms */
++	hsaid->info_tries++;
++	if (hsaid_queue(hsaid, info, sizeof(info), NULL, NULL) == 0)
++		queue_delayed_work(hsaid->wq, &hsaid->info_work, msecs_to_jiffies(100));
++}
++
++static void hsaid_info_timeout(struct work_struct *work)
++{
++	struct apple_hsaid *hsaid = container_of(to_delayed_work(work),
++						 struct apple_hsaid, info_work);
++
++	guard(mutex)(&hsaid->lock);
++	if (!hsaid->up || hsaid->have_info)
++		return;
++	if (hsaid->info_tries >= 10) {
++		dev_warn(hsaid->dev, "no bulk data info (0xb1) after %u requests; authentication may be needed first\n",
++			 hsaid->info_tries);
++		return;
++	}
++	/* only one request in the queue at a time */
++	if (hsaid->pending || !list_empty(&hsaid->txq))
++		queue_delayed_work(hsaid->wq, &hsaid->info_work, msecs_to_jiffies(100));
++	else
++		hsaid_send_info(hsaid);
++}
++
++static const char * const hsaid_ident_names[] = {
++	"manufacturer", "model", "name", "serial number", "firmware", "hardware",
++};
++
++static void hsaid_ident(struct apple_hsaid *hsaid, const u8 *p, size_t len)
++{
++	if (len < 1)
++		return;
++	if (p[0] >= ARRAY_SIZE(hsaid_ident_names)) {
++		dev_dbg(hsaid->dev, "identification %u: %*pE\n", p[0], (int)len - 1, p + 1);
++		return;
++	}
++	/* the serial number only at debug level */
++	if (p[0] == 3)
++		dev_dbg(hsaid->dev, "accessory %s: %*pE\n", hsaid_ident_names[p[0]],
++			(int)len - 1, p + 1);
++	else
++		dev_info(hsaid->dev, "accessory %s: %*pE\n", hsaid_ident_names[p[0]],
++			 (int)len - 1, p + 1);
++}
++
++static void hsaid_bd_info(struct apple_hsaid *hsaid, const u8 *p, size_t len,
++			  unsigned int gen)
++{
++	unsigned int k;
++	u8 req[3];
++
++	/* 0xb1 handler 0xfffffff00984f160: version, be16 function per endpoint */
++	guard(mutex)(&hsaid->lock);
++	if (!hsaid_current(hsaid, gen) || hsaid->have_info || len < 1)
++		return;
++	hsaid->have_info = true;
++	cancel_delayed_work(&hsaid->info_work);
++
++	hsaid->n_ep = min_t(unsigned int, (len - 1) / 2, HSAID_MAX_EP);
++	dev_info(hsaid->dev, "bulk data version %u, %zu endpoints\n", p[0], (len - 1) / 2);
++	for (k = 0; k < hsaid->n_ep; k++) {
++		struct hsaid_ep *ep = &hsaid->ep[k];
++
++		ep->function = get_unaligned_be16(&p[1 + 2 * k]);
++		dev_info(hsaid->dev, "endpoint %u: function %u\n", k, ep->function);
++		if (ep->function != HSAID_FN_HID && ep->function != HSAID_FN_HID_INPUT)
++			continue;
++		/* IOAccessoryIDBusHIDDevice start 0xfffffff0097f313c */
++		req[0] = HSAID_CMD_BD_XFER;
++		req[1] = HSAID_EP_GET_DESC;
++		req[2] = k;
++		hsaid_queue(hsaid, req, sizeof(req), NULL, NULL);
++	}
++}
++
++static void hsaid_ep_finish_req(struct hsaid_ep *ep, u8 cmd, const u8 *p, size_t n, int status)
++{
++	if (!ep->req_cmd || ep->req_cmd != cmd)
++		return;
++	ep->req_status = status;
++	if (!status && ep->req_buf) {
++		n = min(n, ep->req_len);
++		memcpy(ep->req_buf, p, n);
++		ep->req_len = n;
++	}
++	ep->req_cmd = 0;
++	complete(&ep->req_done);
++}
++
++static void hsaid_ep_response(struct apple_hsaid *hsaid, struct hsaid_ep *ep, u8 cmd,
++			      const u8 *p, size_t n, unsigned int gen)
++{
++	guard(mutex)(&hsaid->lock);
++	if (!hsaid_current(hsaid, gen))
++		return;
++
++	switch (cmd) {
++	case HSAID_EP_GET_DESC_RET:
++		/* 0xfffffff0097f35f4: VID be16, PID be16, country, descriptor */
++		if (n < 6 || ep->desc) {
++			dev_warn(hsaid->dev, "endpoint %u: bad descriptor response (%zu bytes)\n",
++				 ep->id, n);
++			return;
++		}
++		ep->desc = kmemdup(p, n, GFP_KERNEL);
++		if (!ep->desc)
++			return;
++		ep->desc_len = n;
++		dev_info(hsaid->dev, "endpoint %u: HID %04x:%04x, country %u, descriptor %zu bytes\n",
++			 ep->id, get_unaligned_be16(p), get_unaligned_be16(p + 2), p[4], n - 5);
++		/* not on hsaid->wq: HID probing may block in raw_request */
++		queue_work(system_freezable_wq, &hsaid->hid_work);
++		break;
++	case HSAID_EP_GET_REPORT_RET:
++		hsaid_ep_finish_req(ep, HSAID_EP_GET_REPORT, p, n, 0);
++		break;
++	default:
++		dev_dbg(hsaid->dev, "endpoint %u: response 0x%02x, %zu bytes\n", ep->id, cmd, n);
++	}
++}
++
++static void hsaid_ep_error(struct apple_hsaid *hsaid, struct hsaid_ep *ep, u8 code,
++			   unsigned int gen)
++{
++	guard(mutex)(&hsaid->lock);
++	if (!hsaid_current(hsaid, gen))
++		return;
++
++	/* 0xfffffff00984f904: 1 not found, 2 unsupported, 3 no device, 4 bad argument */
++	dev_warn(hsaid->dev, "endpoint %u: error 0x%02x\n", ep->id, code);
++	if (ep->req_cmd)
++		hsaid_ep_finish_req(ep, ep->req_cmd, NULL, 0, -EIO);
++}
++
++static void hsaid_input(struct apple_hsaid *hsaid, struct hsaid_ep *ep, const u8 *p, size_t n)
++{
++	guard(mutex)(&hsaid->hid_lock);
++
++	if (ep->hid && n)
++		hid_input_report(ep->hid, HID_INPUT_REPORT, (u8 *)p, n, 1);
++}
++
++static void hsaid_ep_data(struct apple_hsaid *hsaid, struct hsaid_ep *ep, u8 cmd,
++			  const u8 *p, size_t n)
++{
++	size_t l;
++
++	switch (cmd) {
++	case HSAID_EP_REPORT:
++		/* one report, unchanged (0xfffffff0097f3b4c) */
++		hsaid_input(hsaid, ep, p, n);
++		break;
++	case HSAID_EP_REPORTS:
++		/* entries of [length][length - 1 bytes], length >= 3 */
++		while (n) {
++			l = p[0];
++			if (l < 3 || l > n)
++				break;
++			hsaid_input(hsaid, ep, p + 1, l - 1);
++			p += l;
++			n -= l;
++		}
++		break;
++	default:
++		dev_dbg(hsaid->dev, "endpoint %u: data 0x%02x, %zu bytes\n", ep->id, cmd, n);
++	}
++}
++
++static void hsaid_dispatch(struct apple_hsaid *hsaid, const u8 *p, size_t len,
++			   unsigned int gen)
++{
++	u8 cmd = p[0];
++	struct hsaid_ep *ep;
++
++	p++;
++	len--;
++
++	switch (cmd) {
++	case HSAID_CMD_IDENT_RET:
++		hsaid_ident(hsaid, p, len);
++		return;
++	case HSAID_CMD_BD_INFO_RET:
++		hsaid_bd_info(hsaid, p, len, gen);
++		return;
++	case HSAID_CMD_BD_RESP:
++	case HSAID_CMD_BD_DATA:
++	case HSAID_CMD_BD_ERROR:
++		/* [0] endpoint command or error code, [1] endpoint */
++		if (len < 2 || p[1] >= HSAID_MAX_EP) {
++			dev_dbg(hsaid->dev, "bulk data 0x%02x: bad packet (%zu bytes)\n", cmd, len);
++			return;
++		}
++		ep = &hsaid->ep[p[1]];
++		if (cmd == HSAID_CMD_BD_RESP)
++			hsaid_ep_response(hsaid, ep, p[0], p + 2, len - 2, gen);
++		else if (cmd == HSAID_CMD_BD_DATA)
++			hsaid_ep_data(hsaid, ep, p[0], p + 2, len - 2);
++		else
++			hsaid_ep_error(hsaid, ep, p[0], gen);
++		return;
++	case 0x91: case 0x93: case 0x97: case 0x99: case 0x9b: case 0x9d:
++		dev_dbg(hsaid->dev, "authentication response 0x%02x ignored\n", cmd);
++		return;
++	default:
++		dev_dbg(hsaid->dev, "unknown command 0x%02x, %zu bytes\n", cmd, len);
++	}
++}
++
++/* ---------------------------------------------------------------------- */
++/* HID                                                                      */
++
++static int hsaid_hid_start(struct hid_device *hid)
++{
++	return 0;
++}
++
++static void hsaid_hid_stop(struct hid_device *hid)
++{
++}
++
++static int hsaid_hid_open(struct hid_device *hid)
++{
++	return 0;
++}
++
++static void hsaid_hid_close(struct hid_device *hid)
++{
++}
++
++static int hsaid_hid_parse(struct hid_device *hid)
++{
++	struct hsaid_ep *ep = hid->driver_data;
++
++	return hid_parse_report(hid, ep->desc + 5, ep->desc_len - 5);
++}
++
++/* Send an endpoint command and wait for the link ACK; returns 0 or an error. */
++static int hsaid_ep_send(struct hsaid_ep *ep, const u8 *buf, size_t len)
++{
++	struct apple_hsaid *hsaid = ep->hsaid;
++	DECLARE_COMPLETION_ONSTACK(acked);
++	int status = -EINPROGRESS, ret;
++
++	mutex_lock(&hsaid->lock);
++	ret = hsaid_queue(hsaid, buf, len, &acked, &status);
++	mutex_unlock(&hsaid->lock);
++	if (ret)
++		return ret;
++
++	if (!wait_for_completion_timeout(&acked, msecs_to_jiffies(1000))) {
++		/* the command stays queued; it completes into nothing */
++		mutex_lock(&hsaid->lock);
++		if (hsaid->pending && hsaid->pending->acked == &acked) {
++			hsaid->pending->acked = NULL;
++			hsaid->pending->status = NULL;
++		} else {
++			struct hsaid_cmd *c;
++
++			list_for_each_entry(c, &hsaid->txq, node)
++				if (c->acked == &acked) {
++					c->acked = NULL;
++					c->status = NULL;
++				}
++		}
++		mutex_unlock(&hsaid->lock);
++		/* it may have completed meanwhile */
++		if (completion_done(&acked))
++			return status;
++		return -ETIMEDOUT;
++	}
++	return status;
++}
++
++static int hsaid_hid_raw_request(struct hid_device *hid, unsigned char reportnum,
++				 __u8 *buf, size_t len, unsigned char rtype, int reqtype)
++{
++	struct hsaid_ep *ep = hid->driver_data;
++	struct apple_hsaid *hsaid = ep->hsaid;
++	u8 *req;
++	size_t n, off;
++	int ret;
++
++	if (!len)
++		return -EINVAL;
++
++	req = kmalloc(len + 5, GFP_KERNEL);
++	if (!req)
++		return -ENOMEM;
++	req[0] = HSAID_CMD_BD_XFER;
++	req[2] = ep->id;
++	req[3] = rtype + 1;	/* IOHIDReportType + 1: input 1, output 2, feature 3 */
++	req[4] = reportnum;
++
++	switch (reqtype) {
++	case HID_REQ_GET_REPORT:
++		/* 0xfffffff0097f4ca4 */
++		req[1] = HSAID_EP_GET_REPORT;
++		/* the answer brings the report ID only for numbered reports (derived) */
++		off = reportnum ? 0 : 1;
++		buf[0] = reportnum;
++		mutex_lock(&hsaid->lock);
++		if (ep->req_cmd) {
++			mutex_unlock(&hsaid->lock);
++			ret = -EBUSY;
++			break;
++		}
++		reinit_completion(&ep->req_done);
++		ep->req_cmd = HSAID_EP_GET_REPORT;
++		ep->req_buf = buf + off;
++		ep->req_len = len - off;
++		mutex_unlock(&hsaid->lock);
++
++		ret = hsaid_ep_send(ep, req, 5);
++		if (!ret && !wait_for_completion_timeout(&ep->req_done, msecs_to_jiffies(1000)))
++			ret = -ETIMEDOUT;
++
++		mutex_lock(&hsaid->lock);
++		if (ep->req_cmd) {
++			ep->req_cmd = 0;
++			if (!ret)
++				ret = -ETIMEDOUT;
++		} else if (!ret) {
++			ret = ep->req_status;
++		}
++		n = ep->req_len;
++		ep->req_buf = NULL;
++		mutex_unlock(&hsaid->lock);
++		if (!ret)
++			ret = n + off;
++		break;
++	case HID_REQ_SET_REPORT:
++		/* 0xfffffff0097f5168: type, ID, report bytes (with the ID if numbered) */
++		req[1] = HSAID_EP_SET_REPORT;
++		off = reportnum ? 0 : 1;
++		n = len - off;
++		memcpy(req + 5, buf + off, n);
++		ret = hsaid_ep_send(ep, req, n + 5);
++		if (!ret)
++			ret = len;
++		break;
++	default:
++		ret = -EIO;
++	}
++
++	kfree(req);
++	return ret;
++}
++
++static int hsaid_hid_output_report(struct hid_device *hid, __u8 *buf, size_t len)
++{
++	return hsaid_hid_raw_request(hid, buf[0], buf, len, HID_OUTPUT_REPORT,
++				     HID_REQ_SET_REPORT);
++}
++
++static const struct hid_ll_driver hsaid_hid_ll_driver = {
++	.start = hsaid_hid_start,
++	.stop = hsaid_hid_stop,
++	.open = hsaid_hid_open,
++	.close = hsaid_hid_close,
++	.parse = hsaid_hid_parse,
++	.raw_request = hsaid_hid_raw_request,
++	.output_report = hsaid_hid_output_report,
++};
++
++static void hsaid_hid_work(struct work_struct *work)
++{
++	struct apple_hsaid *hsaid = container_of(work, struct apple_hsaid, hid_work);
++	struct hid_device *hid;
++	struct hsaid_ep *ep;
++	unsigned int k;
++	int ret;
++
++	for (k = 0; k < HSAID_MAX_EP; k++) {
++		ep = &hsaid->ep[k];
++
++		mutex_lock(&hsaid->lock);
++		if (!hsaid->up || !ep->desc || ep->hid) {
++			mutex_unlock(&hsaid->lock);
++			continue;
++		}
++		mutex_unlock(&hsaid->lock);
++
++		hid = hid_allocate_device();
++		if (IS_ERR(hid))
++			return;
++		hid->ll_driver = &hsaid_hid_ll_driver;
++		hid->driver_data = ep;
++		hid->dev.parent = hsaid->dev;
++		hid->bus = BUS_HOST;
++		hid->vendor = get_unaligned_be16(ep->desc);
++		hid->product = get_unaligned_be16(ep->desc + 2);
++		hid->country = ep->desc[4];
++		snprintf(hid->name, sizeof(hid->name), "Apple Smart Connector %04X:%04X",
++			 hid->vendor, hid->product);
++		snprintf(hid->phys, sizeof(hid->phys), "%s/ep%u", dev_name(hsaid->dev), k);
++
++		ret = hid_add_device(hid);
++		if (ret) {
++			dev_err(hsaid->dev, "endpoint %u: HID device failed: %d\n", k, ret);
++			hid_destroy_device(hid);
++			continue;
++		}
++		mutex_lock(&hsaid->hid_lock);
++		ep->hid = hid;
++		mutex_unlock(&hsaid->hid_lock);
++	}
++}
++
++/* ---------------------------------------------------------------------- */
++/* Link up/down                                                             */
++
++static int hsaid_open(struct apple_hsaid *hsaid)
++{
++	unsigned int baud;
++	int ret;
++
++	ret = serdev_device_open(hsaid->serdev);
++	if (ret)
++		return ret;
++	baud = serdev_device_set_baudrate(hsaid->serdev, HSAID_BAUD);
++	serdev_device_set_flow_control(hsaid->serdev, false);
++	ret = serdev_device_set_parity(hsaid->serdev, SERDEV_PARITY_NONE);
++	if (ret)
++		dev_warn(hsaid->dev, "parity: %d\n", ret);
++	dev_info(hsaid->dev, "UART at %u baud\n", baud);
++	if (baud < HSAID_BAUD * 49 / 50 || baud > HSAID_BAUD * 51 / 50)
++		dev_warn(hsaid->dev, "baud rate off by more than 2 %%, check the UART clock\n");
++	return 0;
++}
++
++static void hsaid_bring_up(struct apple_hsaid *hsaid)
++{
++	static const u8 ident[] = { HSAID_CMD_IDENT, 0 };
++	u8 req[2];
++	unsigned int i;
++
++	hsaid->preamble = min(hsaid->want_preamble, 16U);
++	hsaid->max_tx = hsaid->want_max_tx ? min(hsaid->want_max_tx, HSAID_TXBUF - 24U) : 0x40;
++	hsaid->tx_seq = 0xff;
++	hsaid->rx_last = 0xff;
++	hsaid->ack_sent = 0xff;
++	hsaid->pending = NULL;
++	hsaid->pending_resend = false;
++	hsaid->bus_err = false;
++	hsaid->errors = 0;
++	hsaid->echoing = false;
++	hsaid->own_break = false;
++	hsaid->rxst = RX_IDLE;
++	hsaid->have_info = false;
++	hsaid->info_tries = 0;
++	hsaid->n_ep = 0;
++	for (i = 0; i < HSAID_MAX_EP; i++) {
++		hsaid->ep[i].function = 0;
++		hsaid->ep[i].req_cmd = 0;
++	}
++	hsaid->up = true;
++
++	dev_info(hsaid->dev, "link up (preamble %u, max. command %u)\n",
++		 hsaid->preamble, hsaid->max_tx);
++
++	/* _startIdentification 0xfffffff009874000: six requests back to back */
++	for (i = 0; i < ARRAY_SIZE(hsaid_ident_names); i++) {
++		memcpy(req, ident, sizeof(req));
++		req[1] = i;
++		hsaid_queue(hsaid, req, sizeof(req), NULL, NULL);
++	}
++	hsaid_send_info(hsaid);
++}
++
++/* lock held on entry and exit; drops it around calls that may sleep on it */
++static void hsaid_bring_down(struct apple_hsaid *hsaid)
++{
++	struct hid_device *hids[HSAID_MAX_EP];
++	unsigned int i;
++
++	hsaid->up = false;
++	cancel_delayed_work(&hsaid->retx_work);
++	cancel_delayed_work(&hsaid->buserr_work);
++	cancel_delayed_work(&hsaid->partial_work);
++	cancel_delayed_work(&hsaid->info_work);
++	hsaid_flush_tx(hsaid, -ENOTCONN);
++	for (i = 0; i < HSAID_MAX_EP; i++)
++		if (hsaid->ep[i].req_cmd)
++			hsaid_ep_finish_req(&hsaid->ep[i], hsaid->ep[i].req_cmd,
++					    NULL, 0, -ENOTCONN);
++
++	mutex_unlock(&hsaid->lock);
++	cancel_work_sync(&hsaid->hid_work);
++
++	mutex_lock(&hsaid->hid_lock);
++	for (i = 0; i < HSAID_MAX_EP; i++) {
++		hids[i] = hsaid->ep[i].hid;
++		hsaid->ep[i].hid = NULL;
++	}
++	mutex_unlock(&hsaid->hid_lock);
++
++	for (i = 0; i < HSAID_MAX_EP; i++)
++		if (hids[i])
++			hid_destroy_device(hids[i]);
++	if (hsaid->opened)
++		serdev_device_close(hsaid->serdev);
++	mutex_lock(&hsaid->lock);
++
++	hsaid->opened = false;
++	for (i = 0; i < HSAID_MAX_EP; i++) {
++		kfree(hsaid->ep[i].desc);
++		hsaid->ep[i].desc = NULL;
++	}
++	dev_info(hsaid->dev, "link down\n");
++}
++
++static void hsaid_state_work(struct work_struct *work)
++{
++	struct apple_hsaid *hsaid = container_of(work, struct apple_hsaid, state_work);
++	int ret;
++
++	guard(mutex)(&hsaid->lock);
++
++	if (hsaid->suspended)
++		return;		/* hsaid_resume() queues us again */
++
++	if (hsaid->up && (!hsaid->want_up || hsaid->gen != hsaid->want_gen))
++		hsaid_bring_down(hsaid);
++
++	if (hsaid->want_up && !hsaid->up) {
++		hsaid->gen = hsaid->want_gen;
++		if (!hsaid->opened) {
++			mutex_unlock(&hsaid->lock);
++			ret = hsaid_open(hsaid);
++			mutex_lock(&hsaid->lock);
++			if (ret) {
++				dev_err(hsaid->dev, "UART open failed: %d\n", ret);
++				apple_orion_link_failed(hsaid->orion);
++				return;
++			}
++			hsaid->opened = true;
++		}
++		/* link_down may have come while the lock was dropped */
++		if (hsaid->want_up && hsaid->gen == hsaid->want_gen)
++			hsaid_bring_up(hsaid);
++		else
++			queue_work(hsaid->wq, &hsaid->state_work);
++	}
++}
++
++static void hsaid_link_up(void *ctx, unsigned int preamble, unsigned int max_tx)
++{
++	struct apple_hsaid *hsaid = ctx;
++
++	guard(mutex)(&hsaid->lock);
++	hsaid->want_up = true;
++	hsaid->want_gen++;
++	hsaid->want_preamble = preamble;
++	hsaid->want_max_tx = max_tx;
++	if (!hsaid->suspended)
++		queue_work(hsaid->wq, &hsaid->state_work);
++}
++
++static void hsaid_link_down(void *ctx)
++{
++	struct apple_hsaid *hsaid = ctx;
++
++	guard(mutex)(&hsaid->lock);
++	hsaid->want_up = false;
++	if (!hsaid->suspended)
++		queue_work(hsaid->wq, &hsaid->state_work);
++}
++
++static const struct apple_hsaid_link_ops hsaid_link_ops = {
++	.link_up = hsaid_link_up,
++	.link_down = hsaid_link_down,
++};
++
++/* ---------------------------------------------------------------------- */
++
++static int hsaid_stats_show(struct seq_file *s, void *unused)
++{
++	struct apple_hsaid *hsaid = s->private;
++	struct hsaid_stats *st = &hsaid->st;
++
++	guard(mutex)(&hsaid->lock);
++	seq_printf(s, "up %d preamble %u max_tx %u seq %u rx_last %u ack_sent %u pending %d bus_err %d\n",
++		   hsaid->up, hsaid->preamble, hsaid->max_tx, hsaid->tx_seq, hsaid->rx_last,
++		   hsaid->ack_sent, !!hsaid->pending, hsaid->bus_err);
++	seq_printf(s, "tx_data %lu tx_ack %lu retx %lu rx_long %lu rx_short %lu rx_ping %lu rx_dup %lu\n",
++		   st->tx_data, st->tx_ack, st->retx, st->rx_long, st->rx_short,
++		   st->rx_ping, st->rx_dup);
++	seq_printf(s, "crc_err %lu echo_err %lu echo_timeout %lu partial %lu nonsync %lu bad_hdr %lu bus_err %lu breaks %lu\n",
++		   st->crc_err, st->echo_err, st->echo_timeout, st->partial, st->nonsync,
++		   st->bad_hdr, st->bus_err, st->breaks);
++	seq_printf(s, "bulk data info %d (%u requests), endpoints %u\n",
++		   hsaid->have_info, hsaid->info_tries, hsaid->n_ep);
++	return 0;
++}
++DEFINE_SHOW_ATTRIBUTE(hsaid_stats);
++
++static const struct serdev_device_ops hsaid_serdev_ops = {
++	.receive_buf = hsaid_receive_buf,
++	.write_wakeup = serdev_device_write_wakeup,
++};
++
++static int hsaid_probe(struct serdev_device *serdev)
++{
++	struct device *dev = &serdev->dev;
++	struct device_node *np;
++	struct apple_hsaid *hsaid;
++	unsigned int i;
++	int ret;
++
++	if (apple_sc_stage < APPLE_SC_STAGE_LINK)
++		dev_info(dev, "stage %d: the link stays down (stage=3 enables it)\n",
++			 apple_sc_stage);
++
++	hsaid = devm_kzalloc(dev, sizeof(*hsaid), GFP_KERNEL);
++	if (!hsaid)
++		return -ENOMEM;
++
++	np = of_parse_phandle(dev->of_node, "apple,orion", 0);
++	if (!np)
++		return dev_err_probe(dev, -EINVAL, "no apple,orion\n");
++	hsaid->orion = apple_orion_get(np);
++	of_node_put(np);
++	if (IS_ERR(hsaid->orion))
++		return dev_err_probe(dev, PTR_ERR(hsaid->orion), "Orion not ready\n");
++
++	hsaid->serdev = serdev;
++	hsaid->dev = dev;
++	mutex_init(&hsaid->lock);
++	mutex_init(&hsaid->hid_lock);
++	INIT_LIST_HEAD(&hsaid->txq);
++	INIT_WORK(&hsaid->state_work, hsaid_state_work);
++	INIT_WORK(&hsaid->hid_work, hsaid_hid_work);
++	INIT_DELAYED_WORK(&hsaid->retx_work, hsaid_retx_timeout);
++	INIT_DELAYED_WORK(&hsaid->buserr_work, hsaid_buserr_timeout);
++	INIT_DELAYED_WORK(&hsaid->partial_work, hsaid_partial_timeout);
++	INIT_DELAYED_WORK(&hsaid->info_work, hsaid_info_timeout);
++	for (i = 0; i < HSAID_MAX_EP; i++) {
++		hsaid->ep[i].hsaid = hsaid;
++		hsaid->ep[i].id = i;
++		init_completion(&hsaid->ep[i].req_done);
++	}
++
++	hsaid->wq = alloc_ordered_workqueue("apple-hsaid", WQ_FREEZABLE);
++	if (!hsaid->wq) {
++		ret = -ENOMEM;
++		goto err_put;
++	}
++
++	serdev_device_set_drvdata(serdev, hsaid);
++	serdev_device_set_client_ops(serdev, &hsaid_serdev_ops);
++
++	hsaid->debugfs = debugfs_create_dir(dev_name(dev), NULL);
++	debugfs_create_file("stats", 0400, hsaid->debugfs, hsaid, &hsaid_stats_fops);
++
++	/* unbinding the Orion unbinds us first */
++	if (!device_link_add(dev, apple_orion_device(hsaid->orion), DL_FLAG_AUTOREMOVE_CONSUMER)) {
++		dev_err(dev, "no device link to the Orion\n");
++		ret = -EINVAL;
++		goto err_wq;
++	}
++
++	ret = apple_orion_attach_link(hsaid->orion, &hsaid_link_ops, hsaid);
++	if (ret)
++		goto err_wq;
++	return 0;
++
++err_wq:
++	debugfs_remove_recursive(hsaid->debugfs);
++	destroy_workqueue(hsaid->wq);
++err_put:
++	apple_orion_put(hsaid->orion);
++	return ret;
++}
++
++static void hsaid_remove(struct serdev_device *serdev)
++{
++	struct apple_hsaid *hsaid = serdev_device_get_drvdata(serdev);
++
++	/* no more link_up/link_down calls, no more state changes */
++	apple_orion_detach_link(hsaid->orion);
++	disable_work_sync(&hsaid->state_work);
++
++	mutex_lock(&hsaid->lock);
++	hsaid->want_up = false;
++	if (hsaid->up)
++		hsaid_bring_down(hsaid);
++	mutex_unlock(&hsaid->lock);
++
++	cancel_delayed_work_sync(&hsaid->retx_work);
++	cancel_delayed_work_sync(&hsaid->buserr_work);
++	cancel_delayed_work_sync(&hsaid->partial_work);
++	cancel_delayed_work_sync(&hsaid->info_work);
++	cancel_work_sync(&hsaid->hid_work);
++	if (hsaid->opened)
++		serdev_device_close(serdev);
++	destroy_workqueue(hsaid->wq);
++	debugfs_remove_recursive(hsaid->debugfs);
++	apple_orion_put(hsaid->orion);
++}
++
++/*
++ * Take the link down synchronously before the UART and the Orion suspend
++ * (the device link orders us before the Orion); no link until resume.
++ * The freezable workqueues are idle here.
++ */
++static int hsaid_suspend(struct device *dev)
++{
++	struct apple_hsaid *hsaid = dev_get_drvdata(dev);
++
++	mutex_lock(&hsaid->lock);
++	hsaid->suspended = true;
++	if (hsaid->up)
++		hsaid_bring_down(hsaid);
++	if (hsaid->opened) {
++		mutex_unlock(&hsaid->lock);
++		serdev_device_close(hsaid->serdev);
++		mutex_lock(&hsaid->lock);
++		hsaid->opened = false;
++	}
++	mutex_unlock(&hsaid->lock);
++	return 0;
++}
++
++static int hsaid_resume(struct device *dev)
++{
++	struct apple_hsaid *hsaid = dev_get_drvdata(dev);
++
++	mutex_lock(&hsaid->lock);
++	hsaid->suspended = false;
++	queue_work(hsaid->wq, &hsaid->state_work);
++	mutex_unlock(&hsaid->lock);
++	return 0;
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(hsaid_pm_ops, hsaid_suspend, hsaid_resume);
++
++static const struct of_device_id hsaid_of_match[] = {
++	{ .compatible = "apple,hsaid" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, hsaid_of_match);
++
++struct serdev_device_driver apple_hsaid_driver = {
++	.driver = {
++		.name = "apple-hsaid",
++		.of_match_table = hsaid_of_match,
++		.pm = pm_sleep_ptr(&hsaid_pm_ops),
++	},
++	.probe = hsaid_probe,
++	.remove = hsaid_remove,
++};
+diff --git a/drivers/hid/apple-sc/orion.c b/drivers/hid/apple-sc/orion.c
+new file mode 100644
+--- /dev/null
++++ b/drivers/hid/apple-sc/orion.c
+@@ -0,0 +1,1135 @@
++// SPDX-License-Identifier: GPL-2.0-only OR MIT
++/*
++ * Apple iPad Smart Connector (draft): Orion ID bus controller
++ * ("orion,bellatrix" in the ADT of J417, I2C 0x13 on i2c2, IRQ on AOP
++ * GPIO 22, boost enable on AP GPIO 94).
++ *
++ * The register sequences follow AppleOrionBellatrix/AppleOrionIC in iPadOS
++ * 24B156 (kext com.apple.driver.AppleOrion); the addresses in the comments
++ * are its kernel VAs. Detection, accessory power and the ID bus transfers
++ * run on hardware; the high speed (UART) mode is untested. Register bit
++ * meanings marked "derived" come from how iPadOS uses them, not from a
++ * datasheet or a bus capture.
++ */
++#include <linux/bits.h>
++#include <linux/completion.h>
++#include <linux/debugfs.h>
++#include <linux/delay.h>
++#include <linux/device.h>
++#include <linux/gpio/consumer.h>
++#include <linux/i2c.h>
++#include <linux/interrupt.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/pm.h>
++#include <linux/regmap.h>
++#include <linux/sched.h>
++#include <linux/seq_file.h>
++#include <linux/string.h>
++#include <linux/uaccess.h>
++#include <linux/workqueue.h>
++
++#include "apple-sc.h"
++
++#define ORION_CONFIG		0x00 /* bit 0 provider suspend, bit 2 HS mode, bit 5 DNC */
++#define ORION_CONFIG_SUSPEND	BIT(0)
++#define ORION_CONFIG_HS		BIT(2)
++#define ORION_CONFIG_DNC		BIT(5)	/* set: the IC stops asking for the ID every second */
++#define ORION_REG06		0x06	/* rev. 0xa0: bits 5:4 = 2 on connect (f7a4c0) */
++#define ORION_POWER		0x01 /* bit 0 input power, bit 6 provider off, 5:4 status */
++#define ORION_POWER_INPUT	BIT(0)
++#define ORION_POWER_STATUS	GENMASK(5, 4)
++#define ORION_POWER_PROV_OFF	BIT(6)
++#define ORION_PWROUT		0x02 /* 2:0 accessory current level */
++#define ORION_PWROUT_LEVEL	GENMASK(2, 0)
++#define ORION_TWEAK		0x03
++#define ORION_IDBUS_CTRL	0x05 /* 0x04 break, 0x08 bus reset */
++#define ORION_STATUS0		0x0c /* bit 2 no connection (active low CON_DET), bit 7 ID valid */
++#define ORION_STATUS0_NOCON	BIT(2)
++#define ORION_STATUS0_IDVALID	BIT(7)
++#define ORION_EVENT		0x0d
++#define ORION_EV_ACC_PWR	BIT(0)
++#define ORION_EV_IDBUS_WAKE	BIT(1)
++#define ORION_EV_CONNECT	BIT(2)
++#define ORION_EV_DIGITAL_ID	BIT(3)
++#define ORION_EV_RX_DONE	BIT(4)
++#define ORION_EV_CRC_ERR	BIT(5)
++#define ORION_EV_ID_TIMEOUT	BIT(6)
++#define ORION_EV_IO_FAULT	BIT(7)
++#define ORION_EV_W0C		GENMASK(6, 4) /* written back as 0 to clear (derived) */
++#define ORION_FAULTA		0x10
++#define ORION_FAULTB		0x11
++#define ORION_FAULTB_EVBUS	BIT(3)
++#define ORION_FAULTB_PCDNAF	BIT(4)
++#define ORION_STATUS1		0x16 /* bit 1 external VBUS */
++#define ORION_STATUS2		0x17 /* bit 0 accessory is a consumer, bit 1 a provider */
++#define ORION_STATUS2_CONSUMER	BIT(0)
++#define ORION_STATUS2_PROVIDER	BIT(1)
++#define ORION_FIFO		0x20 /* ID bus RX FIFO; TX bytes end below 0x60 */
++#define ORION_XFER_RXLEN	0x60 /* 2 * (rxlen - 1); 0x01 stops the ID bus */
++#define ORION_XFER_TXLEN	0x61 /* (txlen - 1) << 1 | go */
++#define ORION_SYSID		0x71
++#define ORION_CHIPID		0x73 /* reads 0x74 */
++#define ORION_IDRESP		0x74 /* 0x75, six ID bytes, CRC */
++#define ORION_REVISION		0xd1
++
++#define ORION_CHIPID_VAL	0x74
++#define ORION_IDRESP_TYPE	0x75
++#define ORION_XFER_MAX_TX	0x40
++#define ORION_XFER_MAX_RX	0x3f
++
++/* Work flags */
++enum {
++	ORION_W_CONNECT,
++	ORION_W_DIGITAL_ID,
++	ORION_W_IDBUS_WAKE,
++	ORION_W_ID_TIMEOUT,
++	ORION_W_LINK_FAILED,
++};
++
++enum orion_role {
++	ORION_ROLE_NONE = 0,
++	ORION_ROLE_PROVIDER = 1,	/* accessory powers the iPad */
++	ORION_ROLE_CONSUMER = 2,	/* iPad powers the accessory (keyboard) */
++};
++
++static bool power_high;
++module_param(power_high, bool, 0644);
++MODULE_PARM_DESC(power_high, "Accessory current level 3 (1 A, iPadOS mode 4) instead of 0 (mode 2, as for HSAID bulk data)");
++
++static int link_limit;
++module_param(link_limit, int, 0644);
++MODULE_PARM_DESC(link_limit, "Current limit code in the link state command (0: <= 499 mA, 1: <= 999 mA, 2: more)");
++
++static unsigned int id_timeout_ms = 500;
++module_param(id_timeout_ms, uint, 0644);
++MODULE_PARM_DESC(id_timeout_ms, "Wait this long for the digital ID after a connect before powering the accessory anyway");
++
++static unsigned int settle_ms = 50;
++module_param(settle_ms, uint, 0644);
++MODULE_PARM_DESC(settle_ms, "Wait this long after switching the accessory power on before the link state command");
++
++static bool hsaid;
++module_param(hsaid, bool, 0644);
++MODULE_PARM_DESC(hsaid, "Use the HSAID UART link for accessories that offer it (untested: no such accessory at hand). Default: AID on the ID bus");
++
++static unsigned int link_retries = 3;
++module_param(link_retries, uint, 0644);
++MODULE_PARM_DESC(link_retries, "Link state attempts per connect");
++
++struct apple_orion {
++	struct device *dev;
++	struct i2c_client *client;
++	struct regmap *regmap;
++	struct gpio_desc *boost;
++	int irq;
++	bool irq_on;
++
++	struct mutex lock;		/* connection state, link ops */
++	struct work_struct work;
++	struct delayed_work id_timeout;
++	struct delayed_work retry;
++	unsigned long work_flags;
++	unsigned int io_errors;
++
++	u8 shadow_power;		/* Reg 0x01, starts as 0x03 (f6ed80) */
++	u8 revision;
++	enum orion_role role;
++	bool powered;
++	unsigned long powered_at;	/* jiffies */
++	bool hs;
++	bool link_noted;		/* "giving up"/"no driver" logged once per connect */
++	bool have_id;
++	unsigned int link_tries;
++	u8 id[6];
++
++	struct mutex xfer_lock;		/* ID bus transfer, shared with the IRQ thread */
++	struct completion xfer_done;
++	unsigned int xfer_rxlen;	/* not 0 while a transfer is open */
++	int xfer_status;
++	u8 xfer_rx[ORION_XFER_MAX_RX + 1];
++
++	const struct apple_hsaid_link_ops *link_ops;
++	void *link_ctx;
++	bool link_up;
++
++	struct apple_aid *aid;
++	bool aid_on;			/* the AID transport runs for this connect */
++	bool dnc;			/* ORION_CONFIG_DNC set for this connect */
++	struct mutex bus_lock;		/* one ID bus transfer at a time */
++
++	struct mutex dbg_lock;		/* debugfs xfer */
++	char dbg_res[256];
++	unsigned int dbg_len;
++	unsigned int wakes;		/* IDBUS_WAKE events */
++	u8 evlog[32];			/* last event register values */
++	unsigned int evn;
++	struct dentry *debugfs;
++};
++
++static const struct regmap_config orion_regmap_config = {
++	.reg_bits = 8,
++	.val_bits = 8,
++	.max_register = 0xff,
++	.cache_type = REGCACHE_NONE,
++};
++
++static int orion_read(struct apple_orion *orion, unsigned int reg, u8 *val)
++{
++	unsigned int v;
++	int ret;
++
++	ret = regmap_read(orion->regmap, reg, &v);
++	if (ret) {
++		dev_err_ratelimited(orion->dev, "read 0x%02x failed: %d\n", reg, ret);
++		return ret;
++	}
++	*val = v;
++	return 0;
++}
++
++static int orion_write(struct apple_orion *orion, unsigned int reg, u8 val)
++{
++	int ret = regmap_write(orion->regmap, reg, val);
++
++	if (ret)
++		dev_err_ratelimited(orion->dev, "write 0x%02x = 0x%02x failed: %d\n",
++				    reg, val, ret);
++	return ret;
++}
++
++static void orion_kick(struct apple_orion *orion, int flag)
++{
++	set_bit(flag, &orion->work_flags);
++	queue_work(system_freezable_wq, &orion->work);
++}
++
++/* ---------------------------------------------------------------------- */
++/* ID bus transfer (AppleOrionIDBus::startTransfer f6e51c, RX in f74a60)   */
++
++static int orion_idbus_stop(struct apple_orion *orion)
++{
++	/* IDBus +0x590 (f6ea5c) */
++	return orion_write(orion, ORION_XFER_RXLEN, 0x01);
++}
++
++static int orion_idbus_xfer(struct apple_orion *orion, const u8 *tx, unsigned int txlen,
++			    u8 *rx, unsigned int rxlen, unsigned int timeout_ms)
++{
++	u8 buf[ORION_XFER_MAX_TX + 2];
++	unsigned int i;
++	long left;
++	int ret;
++
++	if (!txlen || txlen > ORION_XFER_MAX_TX || !rxlen || rxlen > ORION_XFER_MAX_RX)
++		return -EINVAL;
++
++	/* TX bytes reversed so that the first one lands on 0x5f */
++	for (i = 0; i < txlen; i++)
++		buf[i] = tx[txlen - 1 - i];
++	buf[txlen] = 2 * (rxlen - 1);
++	buf[txlen + 1] = ((txlen - 1) << 1) | 1;
++
++	mutex_lock(&orion->xfer_lock);
++	reinit_completion(&orion->xfer_done);
++	orion->xfer_status = -EINPROGRESS;
++	orion->xfer_rxlen = rxlen;
++	mutex_unlock(&orion->xfer_lock);
++
++	ret = orion_write(orion, ORION_FIFO, 0x00);
++	if (!ret)
++		ret = regmap_bulk_write(orion->regmap, ORION_XFER_RXLEN - txlen, buf, txlen + 2);
++	if (ret)
++		goto out;
++
++	/* The host adds no CRC; the IC appends and checks it (derived) */
++	/* a kernel thread polls here all day: wait without adding to the load average */
++	if (current->flags & PF_KTHREAD)
++		left = wait_for_completion_interruptible_timeout(&orion->xfer_done,
++								 msecs_to_jiffies(timeout_ms));
++	else
++		left = wait_for_completion_timeout(&orion->xfer_done,
++						   msecs_to_jiffies(timeout_ms));
++	if (left <= 0) {
++		ret = -ETIMEDOUT;
++		orion_idbus_stop(orion);
++		goto out;
++	}
++
++	mutex_lock(&orion->xfer_lock);
++	ret = orion->xfer_status;
++	if (!ret)
++		memcpy(rx, orion->xfer_rx, rxlen);
++	mutex_unlock(&orion->xfer_lock);
++out:
++	mutex_lock(&orion->xfer_lock);
++	orion->xfer_rxlen = 0;
++	mutex_unlock(&orion->xfer_lock);
++	return ret;
++}
++
++/* IRQ thread: an RX-done event; returns true if it was an ID response */
++static bool orion_rx_done(struct apple_orion *orion)
++{
++	bool digital_id = false;
++	u8 b;
++
++	mutex_lock(&orion->xfer_lock);
++	if (orion->xfer_rxlen && orion->xfer_status != -EINPROGRESS) {
++		/* the transfer ended already (timeout, wake): not ours any more */
++	} else if (orion->xfer_rxlen) {
++		/* rxlen + 1 bytes from 0x20, the last is the CRC (f74a60) */
++		orion->xfer_status = regmap_bulk_read(orion->regmap, ORION_FIFO,
++						      orion->xfer_rx, orion->xfer_rxlen + 1);
++		if (orion->xfer_status)
++			dev_err(orion->dev, "ID bus response read failed: %d\n",
++				orion->xfer_status);
++		complete(&orion->xfer_done);
++	} else if (!orion_read(orion, ORION_FIFO, &b)) {
++		if (b == ORION_IDRESP_TYPE)
++			digital_id = true;
++		else
++			dev_warn_ratelimited(orion->dev, "unexpected ID bus response 0x%02x\n",
++					     b);
++	}
++	mutex_unlock(&orion->xfer_lock);
++
++	return digital_id;
++}
++
++static void orion_xfer_error(struct apple_orion *orion, int err)
++{
++	mutex_lock(&orion->xfer_lock);
++	if (orion->xfer_rxlen && orion->xfer_status == -EINPROGRESS) {
++		orion->xfer_status = err;
++		complete(&orion->xfer_done);
++	}
++	mutex_unlock(&orion->xfer_lock);
++}
++
++int apple_orion_idbus_xfer(struct apple_orion *orion, const u8 *tx, unsigned int txlen,
++			   u8 *rx, unsigned int rxlen, unsigned int timeout_ms)
++{
++	guard(mutex)(&orion->bus_lock);
++	return orion_idbus_xfer(orion, tx, txlen, rx, rxlen, timeout_ms);
++}
++
++/* 20 us break: ends a failed transfer on the accessory's side */
++void apple_orion_idbus_break(struct apple_orion *orion)
++{
++	guard(mutex)(&orion->bus_lock);
++	orion_write(orion, ORION_IDBUS_CTRL, 0x04);
++	usleep_range(1000, 1500);
++}
++
++/* ---------------------------------------------------------------------- */
++/* Power, HS mode                                                           */
++
++static int orion_set_provider(struct apple_orion *orion, bool enable)
++{
++	/* iPadOS: power mode 4 (level 3) if the digital ID asks for it (byte 1 > 0xef) */
++	unsigned int level = enable && (power_high || (orion->have_id && orion->id[1] > 0xef)) ?
++			     3 : 0;
++	int ret;
++
++	/* setPowerProviderMode f760ec: level, then Reg 0x01, then boost */
++	ret = regmap_update_bits(orion->regmap, ORION_PWROUT, ORION_PWROUT_LEVEL, level);
++	if (ret)
++		return ret;
++
++	if (enable)
++		orion->shadow_power &= ~ORION_POWER_PROV_OFF;
++	else
++		orion->shadow_power |= ORION_POWER_PROV_OFF;
++	ret = orion_write(orion, ORION_POWER, orion->shadow_power & ~ORION_POWER_STATUS);
++	if (ret)
++		return ret;
++
++	if (orion->boost)
++		gpiod_set_value_cansleep(orion->boost, enable);
++
++	orion->powered = enable;
++	orion->powered_at = jiffies;
++	dev_info(orion->dev, "accessory power %s (level %u)\n", enable ? "on" : "off", level);
++	return 0;
++}
++
++static int orion_set_hs(struct apple_orion *orion, bool on)
++{
++	unsigned int tries;
++	u8 v, new;
++	int ret;
++
++	if (on == orion->hs)
++		return 0;
++
++	/* setHighSpeedMode f75d00 */
++	if (on) {
++		guard(mutex)(&orion->bus_lock);
++		orion_idbus_stop(orion);
++	}
++	usleep_range(1000, 2000);
++
++	ret = orion_read(orion, ORION_CONFIG, &v);
++	for (tries = 0; !ret && tries < 10; tries++) {
++		new = (v & ~ORION_CONFIG_HS) | (on ? ORION_CONFIG_HS : 0);
++		if (v == new)
++			break;
++		ret = orion_write(orion, ORION_CONFIG, new);
++		if (ret)
++			break;
++		usleep_range(100, 200);
++		ret = orion_read(orion, ORION_CONFIG, &v);
++	}
++	if (!ret && v != new)
++		ret = -EIO;
++	if (ret) {
++		dev_err(orion->dev, "HS mode %s failed: %d\n", on ? "on" : "off", ret);
++		return ret;
++	}
++
++	orion->hs = on;
++	dev_info(orion->dev, "HS mode %s\n", on ? "on" : "off");
++	return 0;
++}
++
++/* ---------------------------------------------------------------------- */
++/* Connection state, called with orion->lock held                          */
++
++static void orion_link_down(struct apple_orion *orion)
++{
++	if (orion->link_up && orion->link_ops)
++		orion->link_ops->link_down(orion->link_ctx);
++	orion->link_up = false;
++}
++
++static void orion_disconnect(struct apple_orion *orion)
++{
++	if (orion->aid_on) {
++		apple_aid_stop(orion->aid);
++		orion->aid_on = false;
++	}
++	orion_link_down(orion);
++	if (orion->hs)
++		orion_set_hs(orion, false);
++	if (orion->powered)
++		orion_set_provider(orion, false);
++	cancel_delayed_work(&orion->id_timeout);
++	cancel_delayed_work(&orion->retry);
++	if (orion->dnc) {
++		regmap_update_bits(orion->regmap, ORION_CONFIG, ORION_CONFIG_DNC, 0);
++		orion->dnc = false;
++	}
++	orion->have_id = false;
++	orion->link_tries = 0;
++	orion->link_noted = false;
++}
++
++static enum orion_role orion_get_role(struct apple_orion *orion)
++{
++	u8 s0, s2;
++
++	/* getConDet f79780 */
++	if (orion_read(orion, ORION_STATUS0, &s0))
++		return ORION_ROLE_NONE;
++	if (s0 & ORION_STATUS0_NOCON)
++		return ORION_ROLE_NONE;
++	if (orion_read(orion, ORION_STATUS2, &s2))
++		return ORION_ROLE_NONE;
++	if (s2 & ORION_STATUS2_CONSUMER)
++		return ORION_ROLE_CONSUMER;
++	if (s2 & ORION_STATUS2_PROVIDER)
++		return ORION_ROLE_PROVIDER;
++
++	dev_warn(orion->dev, "CON_DET but neither consumer nor provider (0x17 = 0x%02x)\n", s2);
++	return ORION_ROLE_NONE;
++}
++
++static void orion_handle_connect(struct apple_orion *orion)
++{
++	enum orion_role role;
++
++	/* handleAccessoryConnect after IOSleep(50) when a boost exists (f74a60) */
++	if (orion->boost)
++		msleep(50);
++	role = orion_get_role(orion);
++	if (role == ORION_ROLE_NONE && orion->role == ORION_ROLE_NONE)
++		return;
++
++	/*
++	 * handleAccessoryConnect leaves HS mode for every connect with a role,
++	 * so a quick replug (same role before and after) starts over too.
++	 */
++	orion_disconnect(orion);
++	orion->role = role;
++
++	switch (role) {
++	case ORION_ROLE_NONE:
++		dev_info(orion->dev, "accessory detached\n");
++		break;
++	case ORION_ROLE_PROVIDER:
++		dev_info(orion->dev, "accessory attached as power source (not handled)\n");
++		break;
++	case ORION_ROLE_CONSUMER:
++		dev_info(orion->dev, "accessory attached (consumer), waiting for its digital ID\n");
++		if (orion->revision == 0xa0 && apple_sc_stage >= APPLE_SC_STAGE_POWER)
++			regmap_update_bits(orion->regmap, ORION_REG06, 0x30, 0x20);
++		queue_delayed_work(system_freezable_wq, &orion->id_timeout,
++				   msecs_to_jiffies(id_timeout_ms));
++		break;
++	}
++}
++
++static int orion_read_id(struct apple_orion *orion)
++{
++	u8 r[8], s0;
++	int ret;
++
++	/* readIDResponse f71060 */
++	ret = regmap_bulk_read(orion->regmap, ORION_IDRESP, r, sizeof(r));
++	if (!ret)
++		ret = orion_read(orion, ORION_STATUS0, &s0);
++	if (ret)
++		return ret;
++
++	if (r[0] != ORION_IDRESP_TYPE) {
++		dev_warn(orion->dev, "invalid ID response: 0x%02x, expected 0x75\n", r[0]);
++		return -EIO;
++	}
++	if (apple_sc_crc8(r, 7) != r[7]) {
++		dev_warn(orion->dev, "invalid ID CRC: 0x%02x, expected 0x%02x\n",
++			 r[7], apple_sc_crc8(r, 7));
++		return -EBADMSG;
++	}
++	if (!(s0 & ORION_STATUS0_IDVALID)) {
++		dev_warn(orion->dev, "ID response without valid flag (0x0c = 0x%02x)\n", s0);
++		return -ENODEV;
++	}
++
++	memcpy(orion->id, &r[1], sizeof(orion->id));
++	/* handleDigitalID f70ae4: then IDBus +0x590; not into a running transfer */
++	scoped_guard(mutex, &orion->bus_lock)
++		orion_idbus_stop(orion);
++
++	/* Field names from IOAccessoryManagerAID::handleDigitalID (0xfffffff00981f5f8) */
++	dev_info(orion->dev,
++		 "digital ID %6phN: UART %lu USB %lu PWR %lu HV %lu HS %lu HSAID %lu\n",
++		 orion->id, orion->id[0] & GENMASK(1, 0),
++		 (orion->id[0] & GENMASK(4, 3)) >> 3,
++		 (orion->id[1] & GENMASK(7, 4)) >> 4,
++		 (orion->id[1] & GENMASK(3, 2)) >> 2,
++		 (orion->id[3] & GENMASK(6, 4)) >> 4,
++		 orion->id[4] & BIT(0));
++	return 0;
++}
++
++/* IOAccessoryManagerHSAID link state command (0xfffffff0097f2350 / 0xfffffff0097f1ea0) */
++static int orion_link_state(struct apple_orion *orion, unsigned int *preamble,
++			    unsigned int *max_tx)
++{
++	u8 tx[7] = { 0xf0, 0x01, 0x00, 0x03, 0xf9, 0x00, 0 };
++	u8 rx[6];
++	int ret;
++
++	tx[6] = clamp(link_limit, 0, 2);
++	dev_info(orion->dev, "sending link state command, current limit code %u\n", tx[6]);
++	ret = apple_orion_idbus_xfer(orion, tx, sizeof(tx), rx, sizeof(rx), 100);
++	if (ret) {
++		dev_warn(orion->dev, "link state command failed: %d\n", ret);
++		return ret;
++	}
++
++	dev_info(orion->dev, "link state response %6phN\n", rx);
++	if (rx[0] != 0xf1)
++		return -EPROTO;
++
++	*max_tx = (rx[2] << 8) | rx[3];
++	*preamble = rx[4];
++	return 0;
++}
++
++static void orion_try_link(struct apple_orion *orion)
++{
++	unsigned int preamble, max_tx;
++
++	if (apple_sc_stage < APPLE_SC_STAGE_LINK || orion->role != ORION_ROLE_CONSUMER ||
++	    !orion->have_id || orion->link_up)
++		return;
++	if (!hsaid || !(orion->id[4] & BIT(0))) {
++		/* AID: the accessory stays on the ID bus */
++		if (orion->aid_on || !orion->powered)
++			return;
++		if (time_before(jiffies, orion->powered_at + msecs_to_jiffies(settle_ms))) {
++			queue_delayed_work(system_freezable_wq, &orion->retry,
++					   orion->powered_at + msecs_to_jiffies(settle_ms) - jiffies);
++			return;
++		}
++		orion->aid_on = true;
++		apple_aid_start(orion->aid);
++		return;
++	}
++	if (!orion->link_ops) {
++		if (!orion->link_noted)
++			dev_warn(orion->dev, "no HSAID link driver bound\n");
++		orion->link_noted = true;
++		return;
++	}
++	if (orion->link_tries >= link_retries) {
++		if (!orion->link_noted)
++			dev_err(orion->dev, "giving up on the HSAID link after %u attempts\n",
++				orion->link_tries);
++		orion->link_noted = true;
++		return;
++	}
++	if (!orion->powered)
++		return;
++	/* let the accessory come up on its new supply first (iPadOS: >= 5 ms timer) */
++	if (time_before(jiffies, orion->powered_at + msecs_to_jiffies(settle_ms))) {
++		queue_delayed_work(system_freezable_wq, &orion->retry,
++				   orion->powered_at + msecs_to_jiffies(settle_ms) - jiffies);
++		return;
++	}
++	orion->link_noted = false;
++	orion->link_tries++;
++
++	if (orion_link_state(orion, &preamble, &max_tx) || orion_set_hs(orion, true)) {
++		if (orion->link_tries < link_retries)
++			queue_delayed_work(system_freezable_wq, &orion->retry, HZ);
++		return;
++	}
++
++	dev_info(orion->dev, "HSAID link: preamble %u, max. command length %u\n",
++		 preamble, max_tx);
++	orion->link_up = true;
++	orion->link_ops->link_up(orion->link_ctx, preamble, max_tx);
++}
++
++static void orion_work(struct work_struct *work)
++{
++	struct apple_orion *orion = container_of(work, struct apple_orion, work);
++
++	mutex_lock(&orion->lock);
++
++	if (test_and_clear_bit(ORION_W_CONNECT, &orion->work_flags))
++		orion_handle_connect(orion);
++
++	if (test_and_clear_bit(ORION_W_IDBUS_WAKE, &orion->work_flags) && orion->hs) {
++		/* f70ce4/f70a80: leave HS mode and drop the input power */
++		dev_info(orion->dev, "IDBUS_WAKE in HS mode, back to the ID bus\n");
++		orion_link_down(orion);
++		orion_set_hs(orion, false);
++		/*
++		 * Nothing in this driver sets bit 0 again (connectInputPower is
++		 * not used for a keyboard); open whether that matters.
++		 */
++		orion->shadow_power &= ~ORION_POWER_INPUT;
++		orion_write(orion, ORION_POWER, orion->shadow_power);
++		orion->have_id = false;
++	}
++
++	if (test_and_clear_bit(ORION_W_DIGITAL_ID, &orion->work_flags)) {
++		if (orion->hs)
++			dev_warn(orion->dev, "DIGITAL_ID in HS mode\n");
++		if (!orion_read_id(orion)) {
++			orion->have_id = true;
++			cancel_delayed_work(&orion->id_timeout);
++			if (orion->role == ORION_ROLE_CONSUMER &&
++			    apple_sc_stage >= APPLE_SC_STAGE_POWER && !orion->powered)
++				orion_set_provider(orion, true);
++			else if (orion->powered && orion->id[1] > 0xef)
++				regmap_update_bits(orion->regmap, ORION_PWROUT,
++						   ORION_PWROUT_LEVEL, 3);
++			/*
++			 * iPadOS sets DNC at the first digital ID (f7a9e4). Without
++			 * it the ID comes again every second, into the bulk data.
++			 */
++			if (apple_sc_stage >= APPLE_SC_STAGE_POWER && !orion->dnc) {
++				regmap_update_bits(orion->regmap, ORION_CONFIG, ORION_CONFIG_DNC,
++						   ORION_CONFIG_DNC);
++				orion->dnc = true;
++			}
++			/*
++			 * The accessory raises a wake-up and a new ID while the
++			 * session runs (seen during the authentication). That is no
++			 * restart: a real one shows as error BA 00 in the bulk data.
++			 */
++		}
++	}
++
++	if (test_and_clear_bit(ORION_W_ID_TIMEOUT, &orion->work_flags) &&
++	    orion->role == ORION_ROLE_CONSUMER && !orion->have_id) {
++		dev_warn(orion->dev, "no digital ID %u ms after the connect\n", id_timeout_ms);
++		/* Not known whether the accessory needs power to send its ID */
++		if (apple_sc_stage >= APPLE_SC_STAGE_POWER && !orion->powered)
++			orion_set_provider(orion, true);
++	}
++
++	if (test_and_clear_bit(ORION_W_LINK_FAILED, &orion->work_flags) && orion->link_up) {
++		dev_warn(orion->dev, "HSAID link failed, back to the ID bus\n");
++		orion_link_down(orion);
++		orion_set_hs(orion, false);
++	}
++
++	orion_try_link(orion);
++
++	mutex_unlock(&orion->lock);
++}
++
++static void orion_id_timeout(struct work_struct *work)
++{
++	struct apple_orion *orion = container_of(to_delayed_work(work),
++						 struct apple_orion, id_timeout);
++
++	orion_kick(orion, ORION_W_ID_TIMEOUT);
++}
++
++static void orion_retry(struct work_struct *work)
++{
++	struct apple_orion *orion = container_of(to_delayed_work(work),
++						 struct apple_orion, retry);
++
++	queue_work(system_freezable_wq, &orion->work);	/* orion_try_link() runs every time */
++}
++
++/* interruptAction f74a60 */
++static irqreturn_t orion_irq(int irq, void *data)
++{
++	struct apple_orion *orion = data;
++	u8 evt, fb, fa, s1;
++
++	if (orion_read(orion, ORION_EVENT, &evt)) {
++		if (++orion->io_errors >= 100) {
++			/* disable/enable_irq() stay balanced: it stays off until unbind */
++			dev_err(orion->dev, "too many I2C errors, IRQ disabled\n");
++			disable_irq_nosync(irq);
++			orion->io_errors = 0;
++		}
++		return IRQ_HANDLED;
++	}
++	orion->io_errors = 0;
++
++	if (!orion_read(orion, ORION_FAULTB, &fb) && fb) {
++		orion_write(orion, ORION_FAULTB, 0);
++		if (fb & ORION_FAULTB_EVBUS && !orion_read(orion, ORION_STATUS1, &s1))
++			dev_info(orion->dev, "faultb 0x%02x, external VBUS %u\n",
++				 fb, !!(s1 & BIT(1)));
++		else
++			dev_info(orion->dev, "faultb 0x%02x\n", fb);
++	}
++
++	if (!evt && !orion_read(orion, ORION_FAULTA, &fa) && fa) {
++		dev_warn(orion->dev, "unexpected faulta 0x%02x\n", fa);
++		orion_write(orion, ORION_FAULTA, 0);
++	}
++
++	if (evt & ORION_EV_W0C)
++		orion_write(orion, ORION_EVENT, ~(evt & ORION_EV_W0C) & 0xff);
++
++	dev_dbg(orion->dev, "event 0x%02x\n", evt);
++	orion->evlog[orion->evn++ % sizeof(orion->evlog)] = evt;
++	if (evt & ORION_EV_IDBUS_WAKE) {
++		/* outside HS mode: the accessory wants attention, an open transfer ends */
++		orion->wakes++;
++		if (!orion->hs)
++			apple_aid_wake(orion->aid);
++	}
++
++	if (evt & ORION_EV_ACC_PWR)
++		dev_dbg(orion->dev, "accessory power event\n");
++	if (evt & ORION_EV_IO_FAULT)
++		dev_warn_ratelimited(orion->dev, "IO fault\n");
++	if (evt & ORION_EV_IDBUS_WAKE)
++		set_bit(ORION_W_IDBUS_WAKE, &orion->work_flags);
++	if (evt & ORION_EV_CONNECT)
++		set_bit(ORION_W_CONNECT, &orion->work_flags);
++	if (evt & ORION_EV_DIGITAL_ID)
++		set_bit(ORION_W_DIGITAL_ID, &orion->work_flags);
++	/* RX done alone (f74a60: (evt & 0x38) == 0x10) */
++	if ((evt & (ORION_EV_DIGITAL_ID | ORION_EV_RX_DONE | ORION_EV_CRC_ERR)) ==
++	    ORION_EV_RX_DONE && orion_rx_done(orion))
++		set_bit(ORION_W_DIGITAL_ID, &orion->work_flags);
++	/* after RX done: an answer that came with the wake-up is not thrown away */
++	if (evt & ORION_EV_IDBUS_WAKE)
++		orion_xfer_error(orion, -ECANCELED);
++	if (evt & ORION_EV_CRC_ERR) {
++		dev_warn_ratelimited(orion->dev, "ID bus CRC error\n");
++		orion_xfer_error(orion, -EBADMSG);
++	}
++	if (evt & ORION_EV_ID_TIMEOUT) {
++		dev_info_ratelimited(orion->dev, "timeout waiting for digital ID\n");
++		orion_xfer_error(orion, -ETIMEDOUT);
++	}
++
++	if (orion->work_flags)
++		queue_work(system_freezable_wq, &orion->work);
++
++	return IRQ_HANDLED;
++}
++
++/* ---------------------------------------------------------------------- */
++/* Interface for the HSAID link driver                                     */
++
++struct apple_orion *apple_orion_get(struct device_node *np)
++{
++	struct i2c_client *client = of_find_i2c_device_by_node(np);
++	struct apple_orion *orion;
++
++	if (!client)
++		return ERR_PTR(-EPROBE_DEFER);
++
++	orion = i2c_get_clientdata(client);
++	if (!orion) {
++		put_device(&client->dev);
++		return ERR_PTR(-EPROBE_DEFER);
++	}
++	return orion;
++}
++
++struct device *apple_orion_device(struct apple_orion *orion)
++{
++	return &orion->client->dev;
++}
++
++void apple_orion_put(struct apple_orion *orion)
++{
++	put_device(&orion->client->dev);
++}
++
++int apple_orion_attach_link(struct apple_orion *orion,
++			    const struct apple_hsaid_link_ops *ops, void *ctx)
++{
++	guard(mutex)(&orion->lock);
++
++	if (orion->link_ops)
++		return -EBUSY;
++	orion->link_ops = ops;
++	orion->link_ctx = ctx;
++	orion->link_tries = 0;
++	queue_work(system_freezable_wq, &orion->work);	/* an accessory may already wait */
++	return 0;
++}
++
++void apple_orion_detach_link(struct apple_orion *orion)
++{
++	mutex_lock(&orion->lock);
++	if (orion->link_up) {
++		orion_link_down(orion);
++		orion_set_hs(orion, false);
++	}
++	orion->link_ops = NULL;
++	orion->link_ctx = NULL;
++	mutex_unlock(&orion->lock);
++}
++
++void apple_orion_link_failed(struct apple_orion *orion)
++{
++	orion_kick(orion, ORION_W_LINK_FAILED);
++}
++
++/* ---------------------------------------------------------------------- */
++
++static int orion_regs_show(struct seq_file *s, void *unused)
++{
++	static const u8 regs[] = {
++		0x00, 0x01, 0x02, 0x03, 0x05, 0x06, 0x0c, 0x0d, 0x0e, 0x10, 0x11,
++		0x16, 0x17, 0x18, 0x60, 0x61, 0x71, 0x72, 0x73, 0x74, 0x75, 0x76,
++		0x77, 0x78, 0x79, 0x7a, 0x7b, 0xd1,
++	};
++	struct apple_orion *orion = s->private;
++	unsigned int i, v;
++
++	for (i = 0; i < ARRAY_SIZE(regs); i++) {
++		/*
++		 * Event and fault registers may clear on read: leave them to the
++		 * IRQ, and keep stage 0 free of side effects.
++		 */
++		if (regs[i] == ORION_EVENT || regs[i] == ORION_FAULTA || regs[i] == ORION_FAULTB) {
++			seq_printf(s, "%02x: --\n", regs[i]);
++			continue;
++		}
++		if (regmap_read(orion->regmap, regs[i], &v))
++			seq_printf(s, "%02x: error\n", regs[i]);
++		else
++			seq_printf(s, "%02x: %02x\n", regs[i], v);
++	}
++	return 0;
++}
++DEFINE_SHOW_ATTRIBUTE(orion_regs);
++
++static int orion_state_show(struct seq_file *s, void *unused)
++{
++	struct apple_orion *orion = s->private;
++
++	guard(mutex)(&orion->lock);
++	seq_printf(s, "stage %d\nrevision 0x%02x\nrole %d\npowered %d\nhs %d\nid %d %6phN\nlink %d (tries %u)\n",
++		   apple_sc_stage, orion->revision, orion->role, orion->powered,
++		   orion->hs, orion->have_id, orion->id, orion->link_up, orion->link_tries);
++	seq_printf(s, "wakes %u\nevents %u, last %*ph\n", orion->wakes, orion->evn,
++		   (int)sizeof(orion->evlog), orion->evlog);
++	return 0;
++}
++DEFINE_SHOW_ATTRIBUTE(orion_state);
++
++/*
++ * debugfs xfer, for protocol tests from user space:
++ *   write "76 : 11 100"  = TX bytes in hex, ':', RX length, timeout in ms
++ *   write "brk" / "rst"  = ID bus break / bus reset (Reg 0x05)
++ *   read                 = "<status> <RX bytes incl. CRC>" of the last transfer
++ */
++static ssize_t orion_xfer_write(struct file *file, const char __user *ubuf, size_t n,
++				loff_t *ppos)
++{
++	struct apple_orion *orion = file->private_data;
++	u8 tx[ORION_XFER_MAX_TX], rx[ORION_XFER_MAX_RX + 1] = {};
++	unsigned int txlen = 0, rxlen = 0, tmo = 100;
++	char buf[256], *p, *tok;
++	int ret;
++
++	if (n >= sizeof(buf))
++		return -EINVAL;
++	if (copy_from_user(buf, ubuf, n))
++		return -EFAULT;
++	buf[n] = 0;
++	p = strim(buf);
++
++	if (!strcmp(p, "brk") || !strcmp(p, "rst")) {
++		ret = orion_write(orion, ORION_IDBUS_CTRL, p[0] == 'b' ? 0x04 : 0x08);
++		return ret ? ret : n;
++	}
++
++	while ((tok = strsep(&p, " "))) {
++		if (!*tok)
++			continue;
++		if (*tok == ':')
++			break;
++		if (txlen >= sizeof(tx) || kstrtou8(tok, 16, &tx[txlen]))
++			return -EINVAL;
++		txlen++;
++	}
++	if (!p || sscanf(p, "%u %u", &rxlen, &tmo) < 1 || tmo > 120000)
++		return -EINVAL;
++
++	mutex_lock(&orion->dbg_lock);
++	ret = apple_orion_idbus_xfer(orion, tx, txlen, rx, rxlen, tmo);
++	if (ret == -EINVAL) {
++		mutex_unlock(&orion->dbg_lock);
++		return ret;
++	}
++	/* in every case show what the FIFO holds, CRC byte included */
++	regmap_bulk_read(orion->regmap, ORION_FIFO, rx, rxlen + 1);
++	orion->dbg_len = scnprintf(orion->dbg_res, sizeof(orion->dbg_res), "%d %*ph\n",
++				   ret, (int)rxlen + 1, rx);
++	mutex_unlock(&orion->dbg_lock);
++	return n;
++}
++
++static ssize_t orion_xfer_read(struct file *file, char __user *ubuf, size_t n, loff_t *ppos)
++{
++	struct apple_orion *orion = file->private_data;
++
++	guard(mutex)(&orion->dbg_lock);
++	return simple_read_from_buffer(ubuf, n, ppos, orion->dbg_res, orion->dbg_len);
++}
++
++static const struct file_operations orion_xfer_fops = {
++	.owner = THIS_MODULE,
++	.open = simple_open,
++	.read = orion_xfer_read,
++	.write = orion_xfer_write,
++	.llseek = default_llseek,
++};
++
++static int orion_check_chip(struct apple_orion *orion)
++{
++	unsigned int tries;
++	u8 v = 0;
++	int ret;
++
++	/* initIC f74510 / _initIC f7486c: Reg 0x73 must read 0x74 */
++	for (tries = 0; tries < 10; tries++) {
++		msleep(tries ? 100 : 10);
++		ret = orion_read(orion, ORION_CHIPID, &v);
++		if (!ret && v == ORION_CHIPID_VAL)
++			return 0;
++	}
++	dev_err(orion->dev, "no Orion: 0x73 = 0x%02x (%d)\n", v, ret);
++	return -ENODEV;
++}
++
++/*
++ * Stop all work for good (until orion_unquiesce): the delayed works first,
++ * so that a running orion_work() can no longer arm them, then the work.
++ */
++static void orion_quiesce(struct apple_orion *orion)
++{
++	disable_delayed_work_sync(&orion->id_timeout);
++	disable_delayed_work_sync(&orion->retry);
++	disable_work_sync(&orion->work);
++	/* nothing from before the suspend is handled after the resume */
++	orion->work_flags = 0;
++	mutex_lock(&orion->lock);
++	orion_disconnect(orion);
++	orion->role = ORION_ROLE_NONE;
++	mutex_unlock(&orion->lock);
++}
++
++static void orion_unquiesce(struct apple_orion *orion)
++{
++	enable_delayed_work(&orion->id_timeout);
++	enable_delayed_work(&orion->retry);
++	enable_work(&orion->work);
++}
++
++/* Runs before devm frees the IRQ */
++static void orion_stop(void *data)
++{
++	struct apple_orion *orion = data;
++
++	if (orion->irq_on)
++		disable_irq(orion->irq);
++	orion->irq_on = false;
++	orion_quiesce(orion);
++	orion->work_flags = 0;
++	apple_aid_destroy(orion->aid);
++	orion->aid = NULL;
++}
++
++static void orion_remove_debugfs(void *data)
++{
++	struct apple_orion *orion = data;
++
++	debugfs_remove_recursive(orion->debugfs);
++}
++
++static int orion_probe(struct i2c_client *client)
++{
++	struct device *dev = &client->dev;
++	struct apple_orion *orion;
++	int ret;
++
++	orion = devm_kzalloc(dev, sizeof(*orion), GFP_KERNEL);
++	if (!orion)
++		return -ENOMEM;
++
++	orion->dev = dev;
++	orion->client = client;
++	orion->shadow_power = 0x03;
++	orion->irq = client->irq;
++	mutex_init(&orion->lock);
++	mutex_init(&orion->xfer_lock);
++	mutex_init(&orion->dbg_lock);
++	mutex_init(&orion->bus_lock);
++	init_completion(&orion->xfer_done);
++	INIT_WORK(&orion->work, orion_work);
++	INIT_DELAYED_WORK(&orion->id_timeout, orion_id_timeout);
++	INIT_DELAYED_WORK(&orion->retry, orion_retry);
++
++	orion->regmap = devm_regmap_init_i2c(client, &orion_regmap_config);
++	if (IS_ERR(orion->regmap))
++		return PTR_ERR(orion->regmap);
++
++	/* function-boost: AP GPIO 94, output, active high, starts low */
++	orion->boost = devm_gpiod_get_optional(dev, "boost", GPIOD_ASIS);
++	if (IS_ERR(orion->boost))
++		return dev_err_probe(dev, PTR_ERR(orion->boost), "boost GPIO\n");
++
++	ret = orion_check_chip(orion);
++	if (ret)
++		return ret;
++
++	/* getChipRevision f7ae10: 0xa0 needs a tweak; J417's ADT says 0x11 */
++	if (orion_read(orion, ORION_REVISION, &orion->revision))
++		return -EIO;
++	dev_info(dev, "Orion found, 0xd1 = 0x%02x, stage %d\n", orion->revision, apple_sc_stage);
++
++	orion->debugfs = debugfs_create_dir(dev_name(dev), NULL);
++	debugfs_create_file("regs", 0400, orion->debugfs, orion, &orion_regs_fops);
++	debugfs_create_file("state", 0400, orion->debugfs, orion, &orion_state_fops);
++	debugfs_create_file("xfer", 0600, orion->debugfs, orion, &orion_xfer_fops);
++	ret = devm_add_action_or_reset(dev, orion_remove_debugfs, orion);
++	if (ret)
++		return ret;
++
++	/* Stage 0 is read only: no IRQ, no register writes */
++	if (apple_sc_stage < APPLE_SC_STAGE_DETECT)
++		return 0;
++
++	if (orion->revision == 0xa0)
++		orion_write(orion, ORION_TWEAK, 0x38);
++	if (orion->boost)
++		gpiod_direction_output(orion->boost, 0);
++	ret = regmap_update_bits(orion->regmap, ORION_CONFIG, ORION_CONFIG_SUSPEND, 0);
++	if (ret)
++		return ret;
++
++	if (orion->irq <= 0)
++		return dev_err_probe(dev, -EINVAL, "no IRQ\n");
++	orion->aid = apple_aid_create(orion, dev, orion->debugfs);
++	if (IS_ERR(orion->aid)) {
++		ret = PTR_ERR(orion->aid);
++		orion->aid = NULL;
++		return ret;
++	}
++	ret = devm_request_threaded_irq(dev, orion->irq, NULL, orion_irq, IRQF_ONESHOT,
++					dev_name(dev), orion);
++	if (ret) {
++		apple_aid_destroy(orion->aid);
++		orion->aid = NULL;
++		return dev_err_probe(dev, ret, "IRQ\n");
++	}
++	orion->irq_on = true;
++	ret = devm_add_action_or_reset(dev, orion_stop, orion);
++	if (ret)
++		return ret;
++
++	/* last: from here on the HSAID driver can find us (apple_orion_get) */
++	i2c_set_clientdata(client, orion);
++
++	/* An accessory attached before boot raises no event */
++	orion_kick(orion, ORION_W_CONNECT);
++	return 0;
++}
++
++static int orion_suspend(struct device *dev)
++{
++	struct apple_orion *orion = dev_get_drvdata(dev);
++
++	if (!orion || !orion->irq_on)
++		return 0;
++
++	/* Simplest safe state: link down, HS off, accessory power off */
++	disable_irq(orion->irq);
++	orion_quiesce(orion);
++	return 0;
++}
++
++static int orion_resume(struct device *dev)
++{
++	struct apple_orion *orion = dev_get_drvdata(dev);
++
++	if (!orion || !orion->irq_on)
++		return 0;
++
++	orion_unquiesce(orion);
++	enable_irq(orion->irq);
++	orion_kick(orion, ORION_W_CONNECT);
++	return 0;
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(orion_pm_ops, orion_suspend, orion_resume);
++
++static const struct of_device_id orion_of_match[] = {
++	{ .compatible = "apple,orion-bellatrix" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, orion_of_match);
++
++struct i2c_driver apple_orion_driver = {
++	.driver = {
++		.name = "apple-orion",
++		.of_match_table = orion_of_match,
++		.pm = pm_sleep_ptr(&orion_pm_ops),
++	},
++	.probe = orion_probe,
++};
+-- 
+2.56.1
+

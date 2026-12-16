@@ -38,6 +38,30 @@
 #define A12Z_AOP
 #endif
 
+/*
+ * Cover hall sensor, Smart Connector and power-off, on by default; pass
+ * -DA12Z_NO_HALL, -DA12Z_NO_SMART_CONNECTOR or -DA12Z_NO_SMC_POWEROFF to cpp
+ * to leave one out.
+ * A12Z_HALL: macsmc-input reports the Smart Folio/cover as SW_LID
+ * (needs CONFIG_INPUT_MACSMC_HALL; macsmc_input.hall=1 does the same
+ * without this DT switch).
+ * A12Z_SMART_CONNECTOR: the Orion ID bus IC on i2c2 (keyboards such as the
+ * Logitech Combo Touch) and UART6 for the untested HSAID link (needs
+ * CONFIG_HID_APPLE_SMART_CONNECTOR). i2c2 then runs at 400 kHz; the speaker
+ * amplifiers on the same bus were checked at that rate.
+ * A12Z_SMC_POWEROFF: macsmc-reboot handles power-off and may write one byte
+ * of the PMU scratchpad, the shutdown flag (see the nodes below).
+ */
+#ifndef A12Z_NO_HALL
+#define A12Z_HALL
+#endif
+#ifndef A12Z_NO_SMART_CONNECTOR
+#define A12Z_SMART_CONNECTOR
+#endif
+#ifndef A12Z_NO_SMC_POWEROFF
+#define A12Z_SMC_POWEROFF
+#endif
+
 / {
 	compatible = "apple,j417", "apple,t8027", "apple,arm-platform";
 	model = "Apple iPad Pro 11-inch (2nd generation, Wi-Fi)";
@@ -476,6 +500,32 @@
 		};
 
 		/*
+		 * Smart Connector data line. ADT /arm-io/uart6 (uart-1,samsung,
+		 * no-flow-control, child hsaid-uart); the Orion switches the
+		 * connector's data pin to it in HS mode. One wire, half duplex,
+		 * 1 Mbaud. The input clock (clock-id 0x14f) is not in the ADT;
+		 * 24 MHz is assumed, which needs the Apple oversampling field
+		 * (apple,osr-search) for an exact 1 Mbaud.
+		 */
+		uart6: serial@235218000 {
+			compatible = "apple,s5l-uart";
+			reg = <0x2 0x35218000 0x0 0x4000>;
+			reg-io-width = <4>;
+			interrupt-parent = <&aic>;
+			interrupts = <AIC_IRQ 441 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clkref>, <&clkref>;
+			clock-names = "uart", "clk_uart_baud0";
+			power-domains = <&ps_uart6>;
+			apple,osr-search;
+			status = "disabled";
+
+			hsaid {
+				compatible = "apple,hsaid";
+				apple,orion = <&orion>;
+			};
+		};
+
+		/*
 		 * USB-C port, device role, the controller iPadOS itself uses
 		 * (ADT usb-drd0 + atc-phy0 + dart-usb0). m1n1 powers the domains
 		 * (atc-phy0, dart-usb0, usb-drd0); the PHY is the AUSB block, the
@@ -811,6 +861,17 @@
 				label = "uart_p";
 				power-domains = <&ps_sio>;
 				apple,always-on;
+			};
+
+			/* pmgr devices entry 71 UART6, block 3 index 4 (derived) */
+			ps_uart6: power-controller@80220 {
+				compatible = "apple,t8020-pmgr-pwrstate", "apple,pmgr-pwrstate";
+				reg = <0x80220 4>;
+				#power-domain-cells = <0>;
+				#reset-cells = <0>;
+				label = "uart6";
+				power-domains = <&ps_uart_p>;
+				status = "disabled";
 			};
 
 			ps_audio_cpu: power-controller@80240 {
@@ -1212,6 +1273,31 @@
 						};
 					};
 				};
+
+#ifdef A12Z_SMC_POWEROFF
+				/*
+				 * The one scratchpad byte Linux writes: the shutdown
+				 * flag at +0xf (T8015 layout; the bytes around it read
+				 * like T8015's boot stage and error counts). Without
+				 * it the machine restarts after the SMC power-off
+				 * while USB power is present. A node of its own, so
+				 * that the rest stays read-only.
+				 */
+				nvmem@500f {
+					compatible = "apple,pmic-nvmem";
+					reg = <0x500f 0x1>;
+
+					nvmem-layout {
+						compatible = "fixed-layout";
+						#address-cells = <1>;
+						#size-cells = <1>;
+
+						shutdown_flag: shutdown-flag@0 {
+							reg = <0x0 0x1>;
+						};
+					};
+				};
+#endif
 			};
 		};
 
@@ -1468,6 +1554,19 @@
 				#sound-dai-cells = <0>;
 				cirrus,asp-rx-slot = <0>;
 				cirrus,sense-slot = <2>;
+			};
+
+			/*
+			 * Smart Connector ID bus controller. ADT /arm-io/i2c2/orion
+			 * (orion,bellatrix, address 0x13, interrupt AOP GPIO 22,
+			 * function-boost AP GPIO 94).
+			 */
+			orion: sc-controller@13 {
+				compatible = "apple,orion-bellatrix";
+				reg = <0x13>;
+				interrupts-extended = <&pinctrl_aop 22 IRQ_TYPE_LEVEL_HIGH>;
+				boost-gpios = <&pinctrl_ap 94 0>;
+				status = "disabled";
 			};
 		};
 
@@ -1784,6 +1883,23 @@
 				gpio-controller;
 				#gpio-cells = <2>;
 			};
+
+#ifdef A12Z_SMC_POWEROFF
+			/*
+			 * Power off as iPadOS does (linux-0163): with USB power
+			 * the shutdown flag is set and the watchdog restarts into
+			 * iBoot's power-off state; without it the SMC gets susp.
+			 * Of the nvmem cells only the shutdown flag is given (the
+			 * driver treats them as optional); boot stage and the
+			 * error counts stay untouched. Restart stays with the
+			 * watchdog.
+			 */
+			smc_reboot: reboot {
+				compatible = "apple,t8027-smc-reboot", "apple,t8015-smc-reboot";
+				nvmem-cells = <&shutdown_flag>;
+				nvmem-cell-names = "shutdown_flag";
+			};
+#endif
 		};
 	};
 };
@@ -1846,5 +1962,50 @@
 /* the microphone channel is 0x8d */
 &sio {
 	dma-channels = <144>;
+};
+#endif
+
+#ifdef A12Z_HALL
+/* macsmc-input: SW_LID from the cover hall sensor (bHES) */
+&smc {
+	apple,hall-sensors;
+};
+#endif
+
+#ifdef A12Z_SMART_CONNECTOR
+/ {
+	aliases {
+		serial1 = &uart6;
+	};
+};
+
+&pinctrl_ap {
+	/* ADT function-tx: pin 200, peripheral function 1 (APPLE_PINMUX(200, 1)) */
+	uart6_pins: uart6-pins {
+		pinmux = <0x100c8>;
+	};
+};
+
+&ps_uart6 {
+	status = "okay";
+};
+
+&uart6 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&uart6_pins>;
+	status = "okay";
+};
+
+&i2c2 {
+	/*
+	 * The Smart Connector HID runs through this bus: every ID bus transfer is
+	 * a handful of I2C transfers to the Orion IC, 64 bytes of them read back.
+	 * At 100 kHz the touchpad's 68 reports per second do not fit.
+	 */
+	clock-frequency = <400000>;
+};
+
+&orion {
+	status = "okay";
 };
 #endif

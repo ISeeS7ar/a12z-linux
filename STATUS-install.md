@@ -77,6 +77,15 @@ Legend:
 | ssh `authorized_keys`, Wi-Fi network | manual | |
 | Chrome, Geekbench, Widevine | manual, not covered | optional, proprietary |
 
+### KDE Plasma (2026-12-16)
+
+| Step | Status | Notes |
+|---|---|---|
+| Plasma packages, sddm, Plasma configuration (`configure.sh` step 10) | scripted, not run | the author did these steps by hand on his running system (GNOME already installed) with the files now in `rootfs/overlay/kde/`; the script step has not run, neither in image nor in device mode |
+| Scale at first login (autostart entry) | new | the author ran `kscreen-doctor output.eDP-1.scale.1.75` by hand |
+| `a12z-tabletmode`, stop timeout, fixed `j417-speakers-volume.lua`, `a12z-powerkey.py` with the Plasma branch | identical | the files are the ones on the author's device |
+| GNOME keyboard backlight levels in the dconf defaults | new | the author set the two keys per user with `gsettings` |
+
 ## Open questions for the author
 
 1. Is `a12z-udc-guard.service` still needed now that the kernel has the dwc2 fix (linux-0127)? It is

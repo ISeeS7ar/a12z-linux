@@ -1,4 +1,4 @@
-# 6. Root file system: Debian 13 "trixie" with GNOME
+# 6. Root file system: Debian 13 "trixie" with GNOME or KDE Plasma
 
 This step builds the ext4 image that [05-storage.md](05-storage.md) writes into the iPad, and
 configures it so that it ends up like the author's running system.
@@ -44,6 +44,7 @@ package with its version), `SHA256SUMS`.
 | Variable | Default | |
 |---|---|---|
 | `A12Z_USER` | `user` | desktop user |
+| `A12Z_DESKTOP` | `gnome` | `kde`: KDE Plasma 6 next to GNOME, logged in through sddm ([6.8](#68-kde-plasma)) |
 | `A12Z_HOSTNAME` | `a12z` | |
 | `A12Z_TZ` | `Etc/UTC` | the author uses `Europe/Vienna` |
 | `A12Z_LOCALES` | `en_US.UTF-8` | first one becomes `LANG` |
@@ -108,11 +109,12 @@ day you build.
 | 2 | Build the speaker protection plugin `gcc -O2 -fPIC -shared -Wall -o j417_protect.so src/j417_protect.c -lm` to `/usr/lib/ladspa/j417_protect.so` | the author's `audio/install.sh` |
 | 3 | Add the user to the group `pipewire` if it exists | author's command history |
 | 4 | Swap: `fallocate -l 2G /swapfile; chmod 600; mkswap`, fstab `/swapfile none swap sw,pri=10 0 0`, plus the `swapspace` package | author's commands; in image mode a one-shot `a12z-swapfile.service` does it after the first-boot grow (2 GiB would not fit the shrunk image) |
-| 5 | Enable `a12z-gpu-thermal`, `a12z-input-boost`, `a12z-powerkey`, `a12z-udc-guard`, `j417-rotate`, `swapspace`; unmask `sleep.target`/`suspend.target` (no-op on a fresh system) | the device's list of enabled units |
+| 5 | Enable `a12z-gpu-thermal`, `a12z-input-boost`, `a12z-powerkey`, `a12z-tabletmode`, `a12z-udc-guard`, `j417-rotate`, `swapspace`; unmask `sleep.target`/`suspend.target` (no-op on a fresh system) | the device's list of enabled units |
 | 6 | Build and install the VA-API driver: AsahiLinux/asahi-va-driver commit `60e1558f1585ebc9519843cb753e957a7cbb1373` (2.0), `meson setup build && meson install -C build` to `/usr/lib/aarch64-linux-gnu/dri/asahi_drv_video.so` | author's command history (he copied the source over instead of downloading it) |
 | 7 | Mesa: untar `mesa-g11.tar.gz` to `/`, `/etc/ld.so.conf.d/00-mesa-g11.conf` (`/opt/mesa-g11/lib`), copy the build's `asahi_icd.aarch64.json` to `/etc/vulkan/icd.d/`, `ldconfig` | author's commands |
 | 8 | Firmware from your device: touch firmware to `/lib/firmware/apple/j417-mtfw.bin`; Wi-Fi/BT files renamed into `/lib/firmware/brcm/` (`brcmfmac4378b1-pcie.apple,mulana.*`, `brcmbt4378b1-apple,mulana-{u,m}.{bin,ptb}`) | the author's `/root/fwinst.sh` from the device |
 | 9 | GNOME: install the Adaptive Brightness extension v34 into the user's `~/.local/share/gnome-shell/extensions/`, and set the hardware-related settings (table 6.6) | author's commands; values from the device's dconf dump |
+| 10 | Only with `A12Z_DESKTOP=kde`: KDE Plasma, sddm and the Plasma configuration, see [6.8](#68-kde-plasma) | done by the author on the device on 2026-12-16; the script step itself has not run |
 
 Debian's own Mesa stays installed; `/opt/mesa-g11` takes precedence through the ld.so configuration.
 Rollback: delete `/etc/ld.so.conf.d/00-mesa-g11.conf` and `/etc/vulkan/icd.d/asahi_icd.aarch64.json`,
@@ -124,7 +126,11 @@ All from the device snapshot unless noted. Only comments were touched where they
 
 | File | Purpose |
 |---|---|
-| `usr/local/bin/a12z-powerkey.py`, `etc/systemd/system/a12z-powerkey.service` | side button blanks/wakes the screen through GNOME's screen saver interface, a tap wakes the dark screen, 3 s after blanking the system suspends (s2idle) |
+| `usr/local/bin/a12z-powerkey.py`, `etc/systemd/system/a12z-powerkey.service` | side button blanks/wakes the screen through GNOME's screen saver interface (under Plasma: `kscreen-doctor --dpms`), a tap wakes the dark screen, 3 s after blanking the system suspends (s2idle) |
+| `usr/local/bin/a12z-tabletmode.py` + `.service` | tablet mode switch: a uinput device that reports `SW_TABLET_MODE` = 1 while no physical keyboard is attached (USB, Bluetooth or Smart Connector) and 0 while one is. KWin and GNOME take it through libinput (touch-sized controls, on-screen keyboard, rotation). Written for this repository on 2026-12-16 |
+| `etc/systemd/system.conf.d/10-a12z-stop-timeout.conf` | `DefaultTimeoutStopSec=10s`: the root shell on the USB serial console cannot be ended while nobody reads it, and shutdown or restart waited 90 s for it |
+| `usr/local/bin/a12z-autobrightness.py`, `etc/systemd/user/a12z-autobrightness.service` | KDE only: screen and keyboard brightness from the light sensor ([6.8](#68-kde-plasma)) |
+| `kde/etc/...` | KDE only: sddm, KWin, screen locker, KWallet and PowerDevil defaults ([6.8](#68-kde-plasma)) |
 | `usr/lib/systemd/system-sleep/a12z` | after resume, tells a12z-powerkey to switch the screen on (the kernel swallows the waking key press) |
 | `etc/systemd/logind.conf.d/a12z.conf` | logind ignores the power key (a12z-powerkey handles it) |
 | `etc/modules-load.d/a12z-uinput.conf` | loads `uinput` (a12z-powerkey's virtual wake key) |
@@ -189,6 +195,8 @@ so they apply to `A12Z_USER` without a running session; a user can still change 
 | `org.gnome.desktop.screensaver lock-enabled` | `false` | the user has no password |
 | `org.gnome.desktop.wm.preferences button-layout` | `'appmenu:minimize,maximize,close'` | window buttons for touch |
 | `org.gnome.shell enabled-extensions` | `['adaptive-brightness@dmy3k.github.io']` | |
+| `org.gnome.shell.extensions.adaptive-brightness keyboard-backlight-levels` | `[20, 14, 8, 4, 0]` | keyboard backlight of a Smart Connector keyboard per light range, in GNOME's 21 steps (100/70/40/20/0 %); the extension's default is 10 % and 5 % |
+| `... keyboard-idle-timeout` | `30` | seconds without input until the keyboard backlight goes off |
 | `org.gnome.shell.extensions.adaptive-brightness brightness-buckets` | the author's curve (see `configure.sh`) | lux to backlight, matched to the ALS scale |
 
 ## 6.7 Things to know
@@ -212,3 +220,32 @@ so they apply to `A12Z_USER` without a running session; a user can still change 
 - First boot: `a12z-growfs.service` grows the file system, `a12z-sshkeys.service` creates ssh host
   keys, and in an image built with `configure.sh` `a12z-swapfile.service` creates `/swapfile`.
 - Wi-Fi networks are set up in GNOME Settings as usual.
+
+## 6.8 KDE Plasma
+
+`A12Z_DESKTOP=kde` (for `build-rootfs.sh`, or `sudo A12Z_DESKTOP=kde A12Z_USER=<user> ./configure.sh` on a
+running system) adds KDE Plasma 6.3 from Debian. This is what the author runs since 2026-12-16. It was done
+on a system that already had GNOME, and GNOME stays installed; a Plasma-only package set has not been tried.
+
+What step 10 of `configure.sh` does:
+
+| What | How | Why |
+|---|---|---|
+| Packages | `packages-kde.txt` with `--no-install-recommends` (about 500 packages, 1.4 GB) | includes `qtwayland5`: the on-screen keyboard (maliit, Qt 5) crashes at start without it |
+| Display manager | sddm instead of gdm3 (`/etc/X11/default-display-manager`, `display-manager.service`); `/etc/sddm.conf.d/10-a12z.conf`: automatic login into the session `plasma`, greeter on `kwin_wayland` | there is no X server and the user has no password |
+| On-screen keyboard | `/etc/xdg/kwinrc`: maliit-keyboard as KWin's input method | shown in tablet mode when a text field has the focus |
+| Tablet mode | `a12z-tabletmode.service` (installed for both desktops), KWin's `TabletMode=auto` | on while no keyboard is attached |
+| Side button | PowerDevil's power button action is "do nothing" (`/etc/xdg/powerdevilrc`); `a12z-powerkey.py` blanks with `kscreen-doctor --dpms off` | same behaviour as under GNOME: blank, sleep after 3 s, wake by button or tap |
+| Idle | no dimming, no automatic screen-off or sleep; closing the cover sleeps (`powerdevilrc`) | as under GNOME |
+| Lock, wallet | no automatic lock (`kscreenlockerrc`), KWallet off (`kwalletrc`) | the user has no password |
+| Brightness | session service `a12z-autobrightness` (bound to `plasma-workspace.target`) | Plasma has no ambient light control. Five overlapping lux ranges as in the GNOME extension: screen 50/70/85/100/100 %, keyboard backlight 100/70/40/20/0 %; written only when the range changes, so a manual setting stays until the light changes. The keyboard backlight goes off after 30 s without a key or touchpad event (`A12Z_KBD_IDLE`). The user must be in the group `input` |
+| Scale | an autostart entry runs `kscreen-doctor output.eDP-1.scale.1.75` at the first login and removes itself | KWin starts at scale 1 on this panel. The author set the scale by hand; the autostart entry is this repository's addition and has not run |
+
+Unchanged from the GNOME setup: Mesa (KWin reports OpenGL 4.0 on "Apple A12Z (G11G 11)" at 120 Hz), audio,
+the speaker rotation service, logind's power key setting, the sleep hook.
+
+Back to GNOME: `systemctl disable sddm; systemctl enable gdm3`, write `/usr/sbin/gdm3` to
+`/etc/X11/default-display-manager`, restart.
+
+Not checked under Plasma: an external display, logging out (shows the sddm greeter), long sleep periods.
+

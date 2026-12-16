@@ -13,6 +13,9 @@
 #
 # Variables:
 #   A12Z_USER     the desktop user created by build-rootfs.sh   (user)
+#   A12Z_DESKTOP  gnome or kde: the session the user is logged into (gnome).
+#                 kde installs Plasma next to GNOME (packages-kde.txt), makes
+#                 sddm the display manager and adds the Plasma configuration
 #   A12Z_INPUTS   directory with optional inputs                (./inputs)
 #                   mesa-g11.tar.gz   Mesa build from mesa/ (contains opt/mesa-g11)
 #                   j417-mtfw.bin     touch firmware made by firmware/mtfw.py
@@ -25,6 +28,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 O=$HERE/overlay
 A12Z_USER=${A12Z_USER:-user}
+A12Z_DESKTOP=${A12Z_DESKTOP:-gnome}
 A12Z_INPUTS=${A12Z_INPUTS:-$HERE/inputs}
 # asahi-va-driver 2.0, the commit the author built
 VA_COMMIT=60e1558f1585ebc9519843cb753e957a7cbb1373
@@ -42,6 +46,7 @@ if [ -z "${A12Z_MODE:-}" ]; then
 	if [ -d /run/systemd/system ]; then A12Z_MODE=device; else A12Z_MODE=image; fi
 fi
 case "$A12Z_MODE" in image|device) ;; *) die "A12Z_MODE must be image or device" ;; esac
+case "$A12Z_DESKTOP" in gnome|kde) ;; *) die "A12Z_DESKTOP must be gnome or kde" ;; esac
 [ "$(id -u)" = 0 ] || die "run as root"
 [ "$(uname -m)" = aarch64 ] || die "not an arm64 system"
 grep -q '^VERSION_CODENAME=trixie' /etc/os-release || die "not Debian trixie"
@@ -54,6 +59,8 @@ inst() { install -D -m "$1" "$O/$2" "/$2"; }
 inst 644 etc/systemd/system/a12z-gpu-thermal.service
 inst 644 etc/systemd/system/a12z-input-boost.service
 inst 644 etc/systemd/system/a12z-powerkey.service
+inst 644 etc/systemd/system/a12z-tabletmode.service
+inst 644 etc/systemd/system.conf.d/10-a12z-stop-timeout.conf
 inst 644 etc/systemd/system/a12z-udc-guard.service
 inst 644 etc/systemd/system/j417-rotate.service
 inst 644 etc/systemd/system/user@.service.d/10-audio-rt.conf
@@ -75,6 +82,7 @@ inst 755 usr/lib/systemd/system-sleep/a12z
 inst 755 usr/local/bin/a12z-gpu-thermal.py
 inst 755 usr/local/bin/a12z-input-boost.py
 inst 755 usr/local/bin/a12z-powerkey.py
+inst 755 usr/local/bin/a12z-tabletmode.py
 inst 755 usr/local/sbin/a12z-boot-lba
 inst 755 usr/local/sbin/a12z-boot-setup
 inst 755 usr/local/sbin/a12z-kernel-install
@@ -130,7 +138,7 @@ fi
 
 # --- 5. services ---------------------------------------------------------------
 systemctl enable a12z-gpu-thermal.service a12z-input-boost.service a12z-powerkey.service \
-	a12z-udc-guard.service j417-rotate.service swapspace.service
+	a12z-tabletmode.service a12z-udc-guard.service j417-rotate.service swapspace.service
 # speaker volume kept across restarts (session unit, for every user)
 systemctl --global enable j417-speakers-prime.service
 # masked in RUN493, unmasked again in RUN534; a no-op on a fresh system
@@ -244,8 +252,52 @@ enabled-extensions=['adaptive-brightness@dmy3k.github.io']
 # Lux to backlight curve for the ct720 light sensor (lux scale 0.5, 62-a12z-als.rules).
 [org/gnome/shell/extensions/adaptive-brightness]
 brightness-buckets=[(uint32 0, uint32 20, 0.5), (5, 200, 0.69999999999999996), (50, 650, 0.84999999999999998), (350, 2000, 1.0), (1000, 10000, 1.0)]
+# Keyboard backlight of a Smart Connector keyboard, one level per bucket.
+# GNOME offers the 0..100 LED in 21 steps and the extension counts in those
+# (its default 2/1/0/0/0 is 10 % and 5 %); off after 30 s without input.
+keyboard-backlight-levels=[uint32 20, 14, 8, 4, 0]
+keyboard-idle-timeout=uint32 30
 EOF
 dconf update
+
+# --- 10. KDE Plasma (A12Z_DESKTOP=kde) ------------------------------------------
+# What the author did on the device on 2026-12-16, with GNOME already
+# installed: Plasma 6.3 from Debian, sddm with automatic login into the
+# Wayland session, and the pieces Plasma lacks on this machine.
+if [ "$A12Z_DESKTOP" = kde ]; then
+	log "installing KDE Plasma"
+	KPKGS=$(grep -v '^[[:space:]]*#' "$HERE/packages-kde.txt" | awk 'NF { print $1 }')
+	DEBIAN_FRONTEND=noninteractive apt-get update -q
+	# shellcheck disable=SC2086
+	DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends $KPKGS
+	for f in kwinrc kscreenlockerrc kwalletrc powerdevilrc; do
+		install -D -m 644 "$O/kde/etc/xdg/$f" "/etc/xdg/$f"
+	done
+	install -D -m 644 "$O/kde/etc/sddm.conf.d/10-a12z.conf" /etc/sddm.conf.d/10-a12z.conf
+	sed -i "s/@USER@/$A12Z_USER/" /etc/sddm.conf.d/10-a12z.conf
+	# brightness of screen and keyboard from the light sensor: Plasma has none.
+	# A session unit bound to plasma-workspace.target, so GNOME never starts it.
+	inst 755 usr/local/bin/a12z-autobrightness.py
+	inst 644 etc/systemd/user/a12z-autobrightness.service
+	systemctl --global enable a12z-autobrightness.service
+	# KWin would start at scale 1 on the 264 dpi panel: set 1.75 at the first login
+	KCFG=$HOME_DIR/.config
+	if [ ! -f "$KCFG/kwinoutputconfig.json" ]; then
+		mkdir -p "$KCFG/autostart"
+		cat > "$KCFG/autostart/a12z-scale.desktop" <<'KSCALE'
+[Desktop Entry]
+Type=Application
+Name=A12Z display scale (first login)
+Exec=sh -c 'kscreen-doctor output.eDP-1.scale.1.75; rm -f "$HOME/.config/autostart/a12z-scale.desktop"'
+OnlyShowIn=KDE;
+KSCALE
+		chown -R "$A12Z_USER:" "$KCFG"
+	fi
+	# sddm instead of gdm3 (gdm3 stays installed)
+	echo /usr/bin/sddm > /etc/X11/default-display-manager
+	systemctl disable gdm3.service >/dev/null 2>&1 || true
+	ln -sf /usr/lib/systemd/system/sddm.service /etc/systemd/system/display-manager.service
+fi
 
 if [ "$A12Z_MODE" = device ]; then
 	systemctl daemon-reload

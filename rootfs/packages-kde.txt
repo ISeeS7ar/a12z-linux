@@ -1,0 +1,30 @@
+# KDE Plasma for the A12Z iPad, installed in addition to packages.txt when
+# A12Z_DESKTOP=kde (docs/06-rootfs.md). Without recommended packages.
+# qtwayland5: maliit-keyboard is a Qt 5 program and crashes without it.
+plasma-desktop
+plasma-workspace
+kwin-wayland
+sddm
+sddm-theme-breeze
+plasma-nm
+plasma-pa
+powerdevil
+bluedevil
+kscreen
+kde-config-sddm
+kde-config-screenlocker
+kde-config-gtk-style
+breeze-gtk-theme
+xdg-desktop-portal-kde
+systemsettings
+konsole
+dolphin
+kio-extras
+ark
+kate
+maliit-keyboard
+qt6-virtualkeyboard-plugin
+libpam-kwallet5
+plasma-systemmonitor
+kde-spectacle
+qtwayland5

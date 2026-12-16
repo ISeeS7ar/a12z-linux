@@ -301,6 +301,10 @@ gyroscope and light sensors, but no compass and no barometer), build the device 
 
     DTS_DEFS=-DA12Z_NO_AOP scripts/build/pack.sh
 
+Other switches of the device tree, all on by default: `-DA12Z_NO_HALL` (cover hall sensor as a lid
+switch), `-DA12Z_NO_SMART_CONNECTOR` (Smart Connector keyboards) and `-DA12Z_NO_SMC_POWEROFF` (power-off
+through the SMC); see [07-booting.md](07-booting.md).
+
 The sensor values are not factory-calibrated: the firmware runs with its `nCal` patchbay entry at 1
 ("no calibration"), because the per-device calibration lives in syscfg and is not passed on.
 

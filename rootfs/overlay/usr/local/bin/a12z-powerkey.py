@@ -4,6 +4,8 @@
 # offers suspend or nothing for the power key, so its action is set to nothing
 # and this does the toggle through org.gnome.ScreenSaver of the logged-in user.
 # A tap on the dark screen wakes it too; GNOME swallows that touch.
+# Under Plasma (kwin_wayland running) the screen is switched with
+# kscreen-doctor --dpms instead; PowerDevil's power button action is "nothing".
 import asyncio, glob, os, pwd, signal, subprocess, sys, time
 import evdev
 from evdev import ecodes
@@ -29,6 +31,36 @@ def saver(method, *args):
     except Exception:
         return None
 
+def kde():
+    return subprocess.run(["pgrep", "-x", "kwin_wayland"], capture_output=True).returncode == 0
+
+def dpms(state):
+    uid, bus = session()
+    if uid is None:
+        return
+    run = "/run/user/%d" % uid
+    socks = sorted(os.path.basename(p) for p in glob.glob(run + "/wayland-*") if not p.endswith(".lock"))
+    env = dict(os.environ, DBUS_SESSION_BUS_ADDRESS="unix:path=" + bus, XDG_RUNTIME_DIR=run,
+               WAYLAND_DISPLAY=socks[0] if socks else "wayland-0", QT_QPA_PLATFORM="wayland")
+    cmd = ["setpriv", "--reuid", str(uid), "--regid", str(pwd.getpwuid(uid).pw_gid), "--clear-groups",
+           "kscreen-doctor", "--dpms", state]
+    try:
+        subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=5)
+    except Exception:
+        pass
+
+def blank():
+    if kde():
+        dpms("off")
+    else:
+        saver("SetActive", "true")
+
+def unblank():
+    if kde():
+        dpms("on")
+    else:
+        saver("SetActive", "false")
+
 # GNOME does not count the power key as activity, and SetActive(false) alone
 # leaves the monitor off, so waking is a key press from a device of our own.
 wake_dev = evdev.UInput({ecodes.EV_KEY: [ecodes.KEY_UNKNOWN]}, name="a12z-wake")
@@ -47,7 +79,7 @@ async def wake():
     wake_dev.write(ecodes.EV_KEY, ecodes.KEY_UNKNOWN, 1); wake_dev.syn()
     wake_dev.write(ecodes.EV_KEY, ecodes.KEY_UNKNOWN, 0); wake_dev.syn()
     await asyncio.sleep(0.4)
-    saver("SetActive", "false")
+    unblank()
 
 async def watch(dev):
     global last_blank
@@ -66,7 +98,7 @@ async def watch(dev):
                     await wake()
             elif ev.value == 0 and not was_active and time.time() - last > 0.5:
                 await asyncio.sleep(0.3)
-                saver("SetActive", "true")
+                blank()
                 print("blanked", flush=True)
                 last = last_blank = time.time()
                 asyncio.create_task(sleep_later(last_blank))

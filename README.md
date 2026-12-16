@@ -1,6 +1,6 @@
 # Linux on the iPad Pro 2020 (A12Z)
 
-Debian 13 with GNOME on an iPad Pro 11-inch, 2nd generation (2020, Apple A12Z / T8027, board J417,
+Debian 13 with GNOME or KDE Plasma on an iPad Pro 11-inch, 2nd generation (2020, Apple A12Z / T8027, board J417,
 `iPad8,9`). iPadOS stays installed; Linux lives in a file on the same storage and is started
 tethered: every boot goes through DFU and a boot ROM exploit run from an RP2350 board.
 
@@ -20,12 +20,19 @@ tethered: every boot goes through DFU and a boot ROM exploit run from an RP2350 
 | Microphones | The five microphones through the AOP's audio firmware: one source "iPad-Mikrofon" (sum of all five, no beamforming or noise suppression) |
 | Sensors | Through Apple's AOP (always-on processor) firmware, loaded by the kernel: accelerometer and gyroscope (auto-rotation), two ambient light sensors (auto-brightness), compass, barometer; SoC temperatures |
 | Buttons | Side button (screen off/on, sleep), volume buttons |
+| Keyboard cover | Smart Connector keyboards that speak the ID bus accessory protocol: keyboard, media keys, touchpad (multitouch, two-finger scroll and click) and keyboard backlight; hot-plug. Tested with a Logitech Combo Touch only. The cover's hall sensor is a lid switch: closing sleeps, opening wakes |
+| Desktop | GNOME (default) or KDE Plasma 6 (`A12Z_DESKTOP=kde`); tablet mode follows the keyboard: on while no USB, Bluetooth or Smart Connector keyboard is attached |
 | Power | CPU frequency scaling, cpuidle, battery and charging status, RTC |
-| Sleep | s2idle at about 0.65 W, wake by the side button; panel and display chain powered down while the screen is off, GPU powered down by its firmware when idle |
+| Sleep | s2idle at about 0.65 W, wake by the side button or by opening the cover; panel and display chain powered down while the screen is off, GPU powered down by its firmware when idle |
 
 ## What does not work
 
-- Cameras, Face ID, Apple Pencil, Smart Connector, cellular, GPS, proximity sensor.
+- Cameras, Face ID, Apple Pencil, cellular, GPS, proximity sensor.
+- Apple's Magic Keyboard (it uses the Smart Connector's fast UART link; that driver path exists, is off by
+  default and has never run against hardware). Other Smart Connector keyboards than the Combo Touch are
+  untested.
+- Power-off: `systemctl poweroff` ends in a restart (which brings iPadOS back) instead of leaving the iPad
+  off, at least with USB power attached. Restart works. See [docs/07-booting.md](docs/07-booting.md).
 - AV1 hardware decoding.
 - Wake from sleep by touch, RTC alarm or cable.
 - Occasionally a red picture after switching the screen off and on very quickly; only a reboot helps.

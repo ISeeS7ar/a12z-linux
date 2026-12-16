@@ -1,0 +1,8 @@
+# A12Z iPad: on-screen keyboard; tablet mode follows the switch of
+# a12z-tabletmode.service (TabletMode=auto is KWin's default)
+[Wayland]
+InputMethod[$e]=/usr/share/applications/com.github.maliit.keyboard.desktop
+VirtualKeyboardEnabled=true
+
+[Input]
+TabletMode=auto

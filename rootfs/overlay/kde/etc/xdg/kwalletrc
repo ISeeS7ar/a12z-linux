@@ -1,0 +1,4 @@
+# A12Z iPad: no wallet prompts for a user without a password
+[Wallet]
+Enabled=false
+First Use=false

@@ -184,6 +184,43 @@ On the author's rig a failed attempt was simply followed by a new AutoDFU from t
 force restart; that path needs the PD hardware. Whether a hung DFU can be left by a force restart
 every time was not tested by the author. More in [troubleshooting.md](troubleshooting.md).
 
+## Keyboard cover, restart and power-off
+
+**Smart Connector keyboard.** Since 2026-12-16 the kernel has a driver for keyboards on the Smart Connector
+(`linux-0162`, `drivers/hid/apple-sc`). It talks to the Orion ID bus controller on I2C and speaks the accessory
+protocol on the ID bus: identification, the accessory's HID endpoint as a Linux HID device, the reads from
+the accessory's authentication coprocessor and the iAP2 identification the accessory waits for before it
+sends keys. Nothing is verified on the host side; the accessory only needs to see the exchange.
+
+- Tested with a Logitech Combo Touch (046d:d111): typing, media keys, touchpad through `hid-multitouch`,
+  keyboard backlight as the LED `smartconnector::kbd_backlight` (UPower offers it to the desktop), hot-plug,
+  sleep and wake with the keyboard attached.
+- For that keyboard the driver corrects the HID descriptor: the touchpad's contact numbering and its single
+  click button, the Y axis (it counts from the bottom), the key at the top left (sends "Menu", declared as
+  Escape) and the lock key (sends "Power", declared as screen lock). Other keyboards get none of this and
+  have not been tried.
+- The Magic Keyboard uses the connector's fast UART link (HSAID) instead. That path is in the driver, off
+  unless booted with `apple_sc.hsaid=1`, and has never run against hardware.
+- `apple_sc.stage=` limits what the driver does: 0 probe only, 1 detection, 2 accessory power, 3 (default)
+  the accessory link and HID. `-DA12Z_NO_SMART_CONNECTOR` in `DTS_DEFS` leaves the nodes out of the device
+  tree. With the Smart Connector enabled, the I2C bus it shares with the speaker amplifiers runs at 400 kHz.
+- While a keyboard is attached the driver polls it about ten times per second; what that costs in power has
+  not been measured.
+
+**Cover.** The cover's hall sensor is reported as a lid switch (`linux-0160`, `-DA12Z_NO_HALL` to leave it
+out): closing the cover suspends, opening it wakes.
+
+**Restart.** `systemctl reboot` restarts through the watchdog. The iPad then boots iPadOS, or the board
+boots Linux again if it is set up for that ([08-stick.md](08-stick.md)).
+
+**Power-off does not stay off.** `systemctl poweroff` runs through `macsmc-reboot` (`linux-0163`,
+`-DA12Z_NO_SMC_POWEROFF` to leave it out), which follows what iPadOS does on this machine according to its
+kernel: with USB power present it sets the "power-off simulation" value in one byte of the PMU scratchpad
+(the shutdown flag at 0x500f, the only PMU byte Linux ever writes) and restarts, so that iBoot would stay dark
+until the button is pressed; without USB power it asks the SMC to power off. On the author's device, always
+with USB power attached, the iPad restarts into iPadOS instead. The cause is not known; the tethered boot
+through DFU is the suspect. Power-off without USB power attached has not been tried.
+
 ## Variable refresh rate (experimental)
 
 The internal panel is a ProMotion panel: a frame can be held for up to 41.7 ms, which gives 24 to
