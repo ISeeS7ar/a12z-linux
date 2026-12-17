@@ -1,0 +1,13 @@
+#!/bin/sh
+# A12Z iPad: the two top P cluster pstates (2316/2376 MHz, "boost") take more than
+# twice the power of the pstate below them for 11 % more speed. On mains they are
+# on, on battery off. /etc/a12z-boost can hold "on" or "off" to fix the choice
+# ("auto" or no file: follow the power supply). Run by udev and at boot.
+B=/sys/devices/system/cpu/cpufreq/boost
+[ -w $B ] || exit 0
+case "$(cat /etc/a12z-boost 2>/dev/null)" in
+on) v=1 ;;
+off) v=0 ;;
+*) v=$(cat /sys/class/power_supply/macsmc-ac/online 2>/dev/null || echo 1) ;;
+esac
+[ "$(cat $B)" = "$v" ] || echo "$v" > $B

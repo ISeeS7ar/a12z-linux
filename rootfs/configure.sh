@@ -68,6 +68,7 @@ inst 644 etc/systemd/logind.conf.d/a12z.conf
 inst 644 etc/modules-load.d/a12z-uinput.conf
 inst 644 etc/udev/rules.d/61-a12z-accel.rules
 inst 644 etc/udev/rules.d/62-a12z-als.rules
+inst 644 etc/udev/rules.d/63-a12z-boost.rules
 inst 644 etc/pipewire/pipewire.conf.d/60-j417-speakers.conf
 inst 644 etc/wireplumber/wireplumber.conf.d/51-j417.conf
 inst 644 etc/wireplumber/wireplumber.conf.d/52-j417-speakers-volume.conf
@@ -87,6 +88,7 @@ inst 755 usr/local/sbin/a12z-boot-lba
 inst 755 usr/local/sbin/a12z-boot-setup
 inst 755 usr/local/sbin/a12z-kernel-install
 inst 755 usr/local/sbin/a12z-udc-guard
+inst 755 usr/local/sbin/a12z-boost
 inst 755 usr/local/sbin/a12z-usb-role
 inst 755 usr/local/sbin/j417-rotate.py
 

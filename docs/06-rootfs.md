@@ -141,6 +141,7 @@ All from the device snapshot unless noted. Only comments were touched where they
 | `usr/local/sbin/a12z-usb-role` | manual switch of the USB-C data role (`host|device|auto|status`); not a service |
 | `etc/udev/rules.d/61-a12z-accel.rules` | accelerometer mount matrix (screen rotation) |
 | `etc/udev/rules.d/62-a12z-als.rules` | ambient light sensor scale 0.5 (rough calibration without a lux meter) |
+| `usr/local/sbin/a12z-boost`, `etc/udev/rules.d/63-a12z-boost.rules` | the two top P cluster pstates (2316/2376 MHz, `turbo-mode` in the device tree) are on with mains power and off on battery: one busy core takes 3.0 W there against 1.4 W at 2136 MHz. `/etc/a12z-boost` with `on` or `off` fixes the choice (run `a12z-boost` after editing it) |
 | `etc/pipewire/pipewire.conf.d/60-j417-speakers.conf` | the speaker sink "iPad-Lautsprecher": crossover, EQ and thermal/excursion protection |
 | `etc/wireplumber/wireplumber.conf.d/51-j417.conf` | pins the speaker device to 4 channels S16LE 48 kHz, hides the raw device and the sense-data capture |
 | `usr/local/sbin/j417-rotate.py` + `j417-rotate.service` | stereo follows the screen orientation (amp slot mixer controls) |
@@ -238,7 +239,7 @@ What step 10 of `configure.sh` does:
 | Side button | PowerDevil's power button action is "do nothing" (`/etc/xdg/powerdevilrc`); `a12z-powerkey.py` blanks with `kscreen-doctor --dpms off` | same behaviour as under GNOME: blank, sleep after 3 s, wake by button or tap |
 | Idle | no dimming, no automatic screen-off or sleep; closing the cover sleeps (`powerdevilrc`) | as under GNOME |
 | Lock, wallet | no automatic lock (`kscreenlockerrc`), KWallet off (`kwalletrc`) | the user has no password |
-| Brightness | session service `a12z-autobrightness` (bound to `plasma-workspace.target`) | Plasma has no ambient light control. Five overlapping lux ranges as in the GNOME extension: screen 50/70/85/100/100 %, keyboard backlight 100/70/40/20/0 %; written only when the range changes, so a manual setting stays until the light changes. The keyboard backlight goes off after 30 s without a key or touchpad event (`A12Z_KBD_IDLE`). The user must be in the group `input` |
+| Brightness | session service `a12z-autobrightness` (bound to `plasma-workspace.target`) | Plasma has no ambient light control. The screen follows a curve of lux and brightness points (default 40 % in the dark up to 100 % only above 10000 lux, because the top quarter of the backlight range takes about three times the power of everything below it). Moving the brightness slider stores the new value as your point for the current light in `~/.config/a12z-autobrightness.json` (once the slider stands still and the light is steady) and the regulation goes on from there; delete the file to get the default curve back. Keyboard backlight in five overlapping lux ranges: 100/70/40/20/0 %. The keyboard backlight goes off after 30 s without a key or touchpad event (`A12Z_KBD_IDLE`). The user must be in the group `input` |
 | Scale | an autostart entry runs `kscreen-doctor output.eDP-1.scale.1.75` at the first login and removes itself | KWin starts at scale 1 on this panel. The author set the scale by hand; the autostart entry is this repository's addition and has not run |
 
 Unchanged from the GNOME setup: Mesa (KWin reports OpenGL 4.0 on "Apple A12Z (G11G 11)" at 120 Hz), audio,

@@ -1,8 +1,10 @@
 # A12Z iPad: the side button belongs to a12z-powerkey.service (blank, then
-# sleep); no dimming or sleeping on idle; closing the cover sleeps.
+# sleep); no dimming or sleeping on idle; closing the cover sleeps. No brightness
+# per power profile: a12z-autobrightness would take it for a manual change.
 [AC][Display]
 DimDisplayWhenIdle=false
 TurnOffDisplayWhenIdle=false
+UseProfileSpecificDisplayBrightness=false
 
 [AC][SuspendAndShutdown]
 AutoSuspendAction=0
@@ -12,6 +14,7 @@ LidAction=1
 [Battery][Display]
 DimDisplayWhenIdle=false
 TurnOffDisplayWhenIdle=false
+UseProfileSpecificDisplayBrightness=false
 
 [Battery][SuspendAndShutdown]
 AutoSuspendAction=0
@@ -21,6 +24,7 @@ LidAction=1
 [LowBattery][Display]
 DimDisplayWhenIdle=false
 TurnOffDisplayWhenIdle=false
+UseProfileSpecificDisplayBrightness=false
 
 [LowBattery][SuspendAndShutdown]
 AutoSuspendAction=0

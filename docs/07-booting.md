@@ -213,6 +213,11 @@ out): closing the cover suspends, opening it wakes.
 **Restart.** `systemctl reboot` restarts through the watchdog. The iPad then boots iPadOS, or the board
 boots Linux again if it is set up for that ([08-stick.md](08-stick.md)).
 
+**Full brightness is register value 1900, not 2047.** The device tree limits the backlight
+(`max-brightness`, `linux-0164`): light and power double about every 256 steps, and the top of the
+register range draws about 6 W more than a dark screen, more than iPadOS uses for its full brightness.
+The limit was set by power draw, not with a luminance meter.
+
 **Power-off does not stay off.** `systemctl poweroff` runs through `macsmc-reboot` (`linux-0163`,
 `-DA12Z_NO_SMC_POWEROFF` to leave it out), which follows what iPadOS does on this machine according to its
 kernel: with USB power present it sets the "power-off simulation" value in one byte of the PMU scratchpad
