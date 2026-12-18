@@ -1,0 +1,314 @@
+--- a/src/asahi/lib/agx_tilebuffer.c
++++ b/src/asahi/lib/agx_tilebuffer.c
+@@ -141,6 +141,9 @@
+    return tib;
+ }
+ 
++/* Set by a driver that has no end-of-tile block stores, see agx_g11_blkst */
++bool agx_g11_no_blkst;
++
+ /*
+  * G11: keep render targets in memory only, without the tilebuffer copy. The
+  * copy costs every fragment a tile store, so GL turns it on only once a draw
+--- a/src/asahi/lib/agx_tilebuffer.h
++++ b/src/asahi/lib/agx_tilebuffer.h
+@@ -102,9 +102,15 @@
+  * with block stores (Apple's eot_uber, ds.g11p) instead of an image write per
+  * fragment. On by default, AGX_G11_BLKST=0 turns it off.
+  */
++extern bool agx_g11_no_blkst;
++
+ static inline bool
+ agx_g11_blkst(void)
+ {
++   /* A driver without the end-of-tile block stores (Honeykrisp) */
++   if (agx_g11_no_blkst)
++      return false;
++
+    static int on = -1;
+ 
+    if (on < 0) {
+--- a/src/asahi/vulkan/hk_cmd_draw.c
++++ b/src/asahi/vulkan/hk_cmd_draw.c
+@@ -320,7 +320,10 @@
+        * main memory. When render targets are already spilled to main memory,
+        * there's nothing to do, except to reload G11's tilebuffer copy.
+        */
+-      if (key.tib.spilled[i] && (store || (partial_render && !key.tib.g11_tib[i])))
++      bool g11_blk = key.tib.g11_tib[i] && agx_g11_blkst();
++
++      if (key.tib.spilled[i] &&
++          (store ? !g11_blk : (partial_render && !key.tib.g11_tib[i])))
+          continue;
+ 
+       if (store) {
+@@ -693,6 +696,15 @@
+     * so do renders that clear part of the image with draws.
+     */
+    render->g11_tib = render->g11_layers != 0 || incomplete_render_area;
++   {
++      static int eager = -1;
++
++      if (eager < 0) {
++         const char *e = getenv("AGX_G11_TIB_EAGER");
++         eager = e && atoi(e);
++      }
++      render->g11_tib |= eager;
++   }
+    if (!render->g11_tib)
+       agx_tilebuffer_drop_g11_tib(&render->tilebuffer);
+ 
+--- a/src/asahi/vulkan/hk_device.c
++++ b/src/asahi/vulkan/hk_device.c
+@@ -19,6 +19,7 @@
+ #include "asahi/genxml/agx_pack.h"
+ #include "asahi/lib/agx_bo.h"
+ #include "asahi/lib/agx_device.h"
++#include "asahi/lib/agx_tilebuffer.h"
+ #include "compiler/nir/nir_builder.h"
+ #include "poly/geometry.h"
+ #include "util/hash_table.h"
+@@ -326,6 +327,16 @@
+ 
+    dev->perftest = debug_get_flags_option("HK_PERFTEST", hk_perf_options, 0);
+ 
++   /* G11: hk_build_bg_eot has no end-of-tile block stores for the tilebuffer
++    * copy, so fragment shaders must keep writing memory themselves. Before
++    * any shader or render state is built.
++    */
++   {
++      const char *e = getenv("HK_G11_BLKST");
++
++      agx_g11_no_blkst = !(e && atoi(e));
++   }
++
+    if (instance->drirc.misc.disable_border_emulation) {
+       dev->perftest |= HK_PERF_NOBORDER;
+    }
+--- a/src/asahi/vulkan/hk_queue.c
++++ b/src/asahi/vulkan/hk_queue.c
+@@ -397,6 +397,170 @@
+    return VK_SUCCESS;
+ }
+ 
++/*
++ * G11: the kernel orders a compute job after a render (and the other way
++ * round) through a scheduler dependency on the other job's fence. All jobs
++ * share one DRM scheduler, which only waits for such a fence to be
++ * scheduled, so a copy ran while the render before it still drew. Submit
++ * each run of commands of one kind on its own and let the first ioctl after
++ * a change of kind wait for the timeline point the ioctl before it
++ * signalled: a timeline point is a fence chain, which the scheduler waits
++ * for in full, and it signals once all earlier points have.
++ */
++static unsigned
++hk_g11_knob(const char *name, unsigned def)
++{
++   const char *e = getenv(name);
++   return e ? atoi(e) : def;
++}
++
++static VkResult
++hk_g11_submit_ordered(struct hk_device *dev, struct hk_queue *queue,
++                      struct drm_asahi_submit *submit, unsigned command_count,
++                      unsigned ring_idx)
++{
++   uint8_t *cmdbuf = (uint8_t *)(uintptr_t)submit->cmdbuf;
++   const struct drm_asahi_sync *syncs =
++      (const struct drm_asahi_sync *)(uintptr_t)submit->syncs;
++   unsigned nr_in = submit->in_sync_count, nr_out = submit->out_sync_count;
++
++   /* The caller's last out-sync is the queue timeline, see queue_submit */
++   assert(nr_out >= 1 && syncs[nr_in + nr_out - 1].handle == queue->drm.syncobj);
++
++   struct drm_asahi_sync *s =
++      alloca((nr_in + nr_out + 2) * sizeof(struct drm_asahi_sync));
++
++   uint32_t offs = 0;
++   unsigned submitted_vdm = 0, submitted_cdm = 0;
++   unsigned remaining = command_count;
++   bool first = true;
++
++   static int order = -1, xsync = -1;
++   if (order < 0) {
++      order = hk_g11_knob("HK_G11_ORDER", 1);
++      xsync = hk_g11_knob("HK_G11_XSYNC", 3);
++   }
++
++   while (remaining) {
++      unsigned base_offs = offs, count = 0, cdm_count = 0, vdm_count = 0;
++      uint32_t kind = ((struct drm_asahi_cmd_header *)(cmdbuf + offs))->cmd_type;
++
++      /* A run of one kind, at most max_commands_per_submit long */
++      while (remaining && count < max_commands_per_submit(dev)) {
++         struct drm_asahi_cmd_header *cmd = (void *)(cmdbuf + offs);
++         if (cmd->cmd_type != kind)
++            break;
++
++         offs += sizeof(*cmd) + cmd->size;
++         count++;
++         remaining--;
++
++         if (cmd->cmd_type == DRM_ASAHI_CMD_RENDER)
++            vdm_count++;
++         else if (cmd->cmd_type == DRM_ASAHI_CMD_COMPUTE)
++            cdm_count++;
++
++         /* Barriers are ioctl-relative, as in queue_submit_looped */
++         if (cmd->vdm_barrier != DRM_ASAHI_BARRIER_NONE)
++            cmd->vdm_barrier -= MIN2(cmd->vdm_barrier, submitted_vdm);
++
++         if (cmd->cdm_barrier != DRM_ASAHI_BARRIER_NONE)
++            cmd->cdm_barrier -= MIN2(cmd->cdm_barrier, submitted_cdm);
++      }
++
++      bool last = remaining == 0;
++      unsigned n = 0, n_in;
++
++      if (first) {
++         memcpy(s, syncs, nr_in * sizeof(*s));
++         n = nr_in;
++
++         /* Binary in-syncs through the private timeline, see edit36 */
++         for (unsigned i = 0; i < nr_in && (xsync & 1) && queue->drm.g11_xsync;
++              ++i) {
++            if (s[i].sync_type != DRM_ASAHI_SYNC_SYNCOBJ)
++               continue;
++
++            uint64_t pt = queue->drm.g11_xval + 1;
++            if (drmSyncobjTransfer(dev->dev.fd, queue->drm.g11_xsync, pt,
++                                   s[i].handle, 0, 0))
++               continue;
++
++            queue->drm.g11_xval = pt;
++            s[i] = (struct drm_asahi_sync){
++               .sync_type = DRM_ASAHI_SYNC_TIMELINE_SYNCOBJ,
++               .handle = queue->drm.g11_xsync,
++               .timeline_value = pt,
++            };
++         }
++      }
++
++      if (order && queue->drm.g11_kind && queue->drm.g11_kind != kind + 1) {
++         s[n++] = (struct drm_asahi_sync){
++            .sync_type = DRM_ASAHI_SYNC_TIMELINE_SYNCOBJ,
++            .handle = queue->drm.syncobj,
++            .timeline_value = queue->drm.g11_point,
++         };
++      }
++
++      n_in = n;
++
++      if (last) {
++         memcpy(s + n, syncs + nr_in, (nr_out - 1) * sizeof(*s));
++         n += nr_out - 1;
++      }
++
++      /* Every ioctl signals a new point, the last one the queue's newest */
++      queue->drm.g11_point = ++queue->drm.timeline_value;
++      queue->drm.g11_kind = kind + 1;
++
++      s[n++] = (struct drm_asahi_sync){
++         .sync_type = DRM_ASAHI_SYNC_TIMELINE_SYNCOBJ,
++         .handle = queue->drm.syncobj,
++         .timeline_value = queue->drm.g11_point,
++      };
++
++      struct drm_asahi_submit submit_ioctl = {
++         .flags = submit->flags,
++         .queue_id = submit->queue_id,
++         .cmdbuf = submit->cmdbuf + base_offs,
++         .cmdbuf_size = offs - base_offs,
++         .syncs = (uint64_t)(uintptr_t)s,
++         .in_sync_count = n_in,
++         .out_sync_count = n - n_in,
++      };
++
++      VkResult result = queue_submit_single(dev, &submit_ioctl, ring_idx);
++      if (result != VK_SUCCESS)
++         return result;
++
++      static int cpu_wait = -1;
++      if (cpu_wait < 0) {
++         const char *e = getenv("HK_G11_SUBMIT_WAIT");
++         cpu_wait = e ? atoi(e) : 0;
++      }
++
++      if (cpu_wait && !last &&
++          drmSyncobjTimelineWait(dev->dev.fd, &queue->drm.syncobj,
++                                 &queue->drm.g11_point, 1, INT64_MAX,
++                                 DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT, NULL))
++         return VK_ERROR_DEVICE_LOST;
++
++      submitted_cdm += cdm_count;
++      submitted_vdm += vdm_count;
++      first = false;
++   }
++
++   /* Binary out-syncs get the queue's newest point, a fence chain */
++   for (unsigned i = nr_in; i < nr_in + nr_out - 1 && (xsync & 2); ++i) {
++      if (syncs[i].sync_type == DRM_ASAHI_SYNC_SYNCOBJ)
++         drmSyncobjTransfer(dev->dev.fd, syncs[i].handle, 0,
++                            queue->drm.syncobj, queue->drm.g11_point, 0);
++   }
++
++   return VK_SUCCESS;
++}
++
+ struct hk_bind_builder {
+    /* Initialized */
+    struct hk_device *dev;
+@@ -933,7 +1097,10 @@
+    };
+ 
+    VkResult result;
+-   if (command_count <= max_commands_per_submit(dev)) {
++   if (AGX_G11 && !dev->dev.is_virtio) {
++      result = hk_g11_submit_ordered(dev, queue, &submit_ioctl, command_count,
++                                     queue->drm.virt_ring_idx);
++   } else if (command_count <= max_commands_per_submit(dev)) {
+       result =
+          queue_submit_single(dev, &submit_ioctl, queue->drm.virt_ring_idx);
+    } else {
+@@ -1052,6 +1219,10 @@
+                        "DRM_IOCTL_TIMELINE_SYNCOBJ_SIGNAL failed: %m");
+    }
+ 
++   /* See hk_g11_submit_ordered, without it binary in-syncs stay as they are */
++   if (AGX_G11 && drmSyncobjCreate(dev->dev.fd, 0, &queue->drm.g11_xsync))
++      queue->drm.g11_xsync = 0;
++
+    return VK_SUCCESS;
+ }
+ 
+@@ -1059,6 +1230,8 @@
+ hk_queue_finish(struct hk_device *dev, struct hk_queue *queue)
+ {
+    drmSyncobjDestroy(dev->dev.fd, queue->drm.syncobj);
++   if (queue->drm.g11_xsync)
++      drmSyncobjDestroy(dev->dev.fd, queue->drm.g11_xsync);
+    agx_destroy_command_queue(&dev->dev, queue->drm.id);
+    vk_queue_finish(&queue->vk);
+    vk_free(&dev->vk.alloc, queue);
+--- a/src/asahi/vulkan/hk_queue.h
++++ b/src/asahi/vulkan/hk_queue.h
+@@ -29,6 +29,19 @@
+        * syncobj's value equals timeline_value, then all work is complete.
+        */
+       uint64_t timeline_value;
++
++      /* G11: kind of the last command submitted plus one (DRM_ASAHI_CMD_RENDER
++       * is 0), 0 for none, and the timeline point its ioctl signals, see
++       * hk_g11_submit_ordered.
++       */
++      uint32_t g11_kind;
++      uint64_t g11_point;
++
++      /* G11: private timeline that binary in-syncs are moved into, and its
++       * last point, see hk_g11_submit_ordered.
++       */
++      uint32_t g11_xsync;
++      uint64_t g11_xval;
+    } drm;
+ };
+ 

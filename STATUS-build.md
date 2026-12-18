@@ -134,3 +134,23 @@ Not run: an x86 host, a Linux host.
   stacks were applied to fresh base checkouts: the resulting driver files and `kboot.c` are
   byte-identical to the tested ones. `fetch-firmware.sh`'s conversions were run against the real im4p
   files (hashes match); the from-scratch build was not repeated.
+- `linux/patches/linux-0165-agx-order-dont-pipeline.patch` and
+  `mesa/patches/mesa-0012-a12z-g11-vulkan-blend-order.patch` (2026-12-18): Vulkan applications that
+  blend into a render target and copy between images (seen with Minecraft Java 26.4, which renders
+  with Vulkan) drew wrong pictures. Two causes. The Vulkan driver left blended draws only in the
+  tile buffer copy of a render target, because the store at the end of a tile exists only in the
+  OpenGL driver; it now writes them per fragment (`HK_G11_BLKST=1` selects the store at the end of
+  the tile in the Vulkan driver too). And the kernel driver's order between render and compute jobs
+  did not hold, see the patch; the Vulkan driver additionally submits runs of one kind separately
+  and waits through timeline points (`HK_G11_ORDER=0` switches that off), so it is correct on a
+  kernel without `linux-0165` too. Kernel and Mesa were built in the author's working trees and run
+  on the device: a test program with 128 cases (formats, sizes up to the screen's, depth copies,
+  semaphores) passes with the kernel fix alone and with the Mesa part alone, the game draws
+  correctly with Vulkan and with OpenGL (25 to 41 frames per second, one run each, not a
+  benchmark), the regression set passed (60 GPU switches, 7 picture cycles, sleep cycles) and sleep
+  power was 681 mW over 240 s. A first regression run on the new kernel stopped in a sleep cycle
+  with the test picture running and needed a restart; the same step passed when repeated alone and
+  in a second full run, and such a stop was seen once before these changes, so it is not counted
+  against them, but it is not explained. Known weakness of `linux-0165`: if the small allocation
+  for the order dependency fails, the job runs without it (a warning is logged). The from-scratch
+  build of this repository was not repeated.
