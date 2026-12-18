@@ -6,7 +6,15 @@
 # A tap on the dark screen wakes it too; GNOME swallows that touch.
 # Under Plasma (kwin_wayland running) the screen is switched with
 # kscreen-doctor --dpms instead; PowerDevil's power button action is "nothing".
-import asyncio, glob, os, pwd, signal, subprocess, sys, time
+#
+# The cover (lid switch) is handled here too, with a debounce: the hall sensor
+# reports the cover closed for a moment while it is folded (6 ms, 140 ms seen),
+# and PowerDevil, which sleeps at once, put the iPad back to sleep 2.6 s after
+# it woke; the "opened" came before the sleep, so nothing woke it (RUN552).
+# PowerDevil's and logind's lid actions are therefore "nothing".
+import asyncio, glob, os, pwd, signal, subprocess, time
+# the sleep hook may signal us while we start; the default action would end us
+signal.signal(signal.SIGUSR1, signal.SIG_IGN)
 import evdev
 from evdev import ecodes
 
@@ -81,12 +89,41 @@ async def wake():
     await asyncio.sleep(0.4)
     unblank()
 
+LID_DELAY = float(os.environ.get("A12Z_LID_DELAY", "1"))
+lid_task = None
+
+async def lid_closed():
+    # closed for LID_DELAY: blank and sleep, as PowerDevil did at once
+    global last_blank
+    await asyncio.sleep(LID_DELAY)
+    print("lid closed, suspending", flush=True)
+    blank()
+    last_blank = time.time()
+    if not os.path.exists("/run/a12z-nosleep"):
+        subprocess.run(["systemctl", "suspend"], capture_output=True)
+
+def lid(closed):
+    global lid_task
+    if closed:
+        if lid_task is None or lid_task.done():
+            lid_task = asyncio.create_task(lid_closed())
+    elif lid_task is not None and not lid_task.done():
+        lid_task.cancel()
+        print("lid opened again within %.1f s, ignored" % LID_DELAY, flush=True)
+    elif screen_off():
+        # opened without a sleep in between (resume wakes through SIGUSR1)
+        print("lid opened, waking", flush=True)
+        asyncio.create_task(wake())
+
 async def watch(dev):
     global last_blank
     was_active = False
     last = 0.0
     try:
         async for ev in dev.async_read_loop():
+            if ev.type == ecodes.EV_SW and ev.code == ecodes.SW_LID:
+                lid(ev.value == 1)
+                continue
             if ev.type != ecodes.EV_KEY or ev.code != ecodes.KEY_POWER:
                 continue
             if ev.value == 1:
@@ -103,8 +140,10 @@ async def watch(dev):
                 last = last_blank = time.time()
                 asyncio.create_task(sleep_later(last_blank))
     except OSError:
+        # the Smart Connector keyboard comes back as a new device after every
+        # resume; scan() picks it up. Ending the service here lost the SIGUSR1
+        # of the sleep hook (RUN552).
         print("lost", dev.path, flush=True)
-        sys.exit(1)  # systemd starts us again and the devices are looked up anew
 
 last_blank = 0.0
 
@@ -140,7 +179,6 @@ async def watch_touch(dev):
             await wake()
     except OSError:
         print("lost", dev.path, flush=True)
-        sys.exit(1)  # systemd starts us again and the devices are looked up anew
 
 async def resumed():
     global last_blank
@@ -149,21 +187,34 @@ async def resumed():
     await asyncio.sleep(0.3)
     await wake()
 
-async def main():
-    tasks = []
+watched = {}	# path -> task
+
+def scan():
     for path in evdev.list_devices():
-        dev = evdev.InputDevice(path)
-        if dev.name == "a12z-wake":
+        t = watched.get(path)
+        if t is not None and not t.done():
             continue
-        if ecodes.KEY_POWER in dev.capabilities().get(ecodes.EV_KEY, []):
+        try:
+            dev = evdev.InputDevice(path)
+            caps = dev.capabilities()
+        except OSError:
+            continue
+        if dev.name == "a12z-wake":
+            dev.close()
+            continue
+        if ecodes.KEY_POWER in caps.get(ecodes.EV_KEY, []) or ecodes.SW_LID in caps.get(ecodes.EV_SW, []):
             print("watching", dev.path, dev.name, flush=True)
-            tasks.append(asyncio.create_task(watch(dev)))
-        elif ecodes.ABS_MT_POSITION_X in [c for c, _ in dev.capabilities().get(ecodes.EV_ABS, [])]:
+            watched[path] = asyncio.create_task(watch(dev))
+        elif ecodes.ABS_MT_POSITION_X in [c for c, _ in caps.get(ecodes.EV_ABS, [])]:
             print("tap to wake on", dev.path, dev.name, flush=True)
-            tasks.append(asyncio.create_task(watch_touch(dev)))
-    if not tasks:
-        raise SystemExit("no power key device")
+            watched[path] = asyncio.create_task(watch_touch(dev))
+        else:
+            dev.close()
+
+async def main():
     asyncio.get_running_loop().add_signal_handler(signal.SIGUSR1, lambda: asyncio.create_task(resumed()))
-    await asyncio.gather(*tasks)
+    while True:
+        scan()
+        await asyncio.sleep(1)
 
 asyncio.run(main())
