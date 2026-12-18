@@ -109,7 +109,7 @@ day you build.
 | 2 | Build the speaker protection plugin `gcc -O2 -fPIC -shared -Wall -o j417_protect.so src/j417_protect.c -lm` to `/usr/lib/ladspa/j417_protect.so` | the author's `audio/install.sh` |
 | 3 | Add the user to the group `pipewire` if it exists | author's command history |
 | 4 | Swap: `fallocate -l 2G /swapfile; chmod 600; mkswap`, fstab `/swapfile none swap sw,pri=10 0 0`, plus the `swapspace` package | author's commands; in image mode a one-shot `a12z-swapfile.service` does it after the first-boot grow (2 GiB would not fit the shrunk image) |
-| 5 | Enable `a12z-gpu-thermal`, `a12z-input-boost`, `a12z-powerkey`, `a12z-tabletmode`, `a12z-udc-guard`, `j417-rotate`, `swapspace`; unmask `sleep.target`/`suspend.target` (no-op on a fresh system) | the device's list of enabled units |
+| 5 | Enable `a12z-globe-fkeys`, `a12z-gpu-thermal`, `a12z-input-boost`, `a12z-powerkey`, `a12z-tabletmode`, `a12z-udc-guard`, `j417-rotate`, `swapspace`; unmask `sleep.target`/`suspend.target` (no-op on a fresh system) | the device's list of enabled units |
 | 6 | Build and install the VA-API driver: AsahiLinux/asahi-va-driver commit `60e1558f1585ebc9519843cb753e957a7cbb1373` (2.0), `meson setup build && meson install -C build` to `/usr/lib/aarch64-linux-gnu/dri/asahi_drv_video.so` | author's command history (he copied the source over instead of downloading it) |
 | 7 | Mesa: untar `mesa-g11.tar.gz` to `/`, `/etc/ld.so.conf.d/00-mesa-g11.conf` (`/opt/mesa-g11/lib`), copy the build's `asahi_icd.aarch64.json` to `/etc/vulkan/icd.d/`, `ldconfig` | author's commands |
 | 8 | Firmware from your device: touch firmware to `/lib/firmware/apple/j417-mtfw.bin`; Wi-Fi/BT files renamed into `/lib/firmware/brcm/` (`brcmfmac4378b1-pcie.apple,mulana.*`, `brcmbt4378b1-apple,mulana-{u,m}.{bin,ptb}`) | the author's `/root/fwinst.sh` from the device |
@@ -128,12 +128,13 @@ All from the device snapshot unless noted. Only comments were touched where they
 |---|---|
 | `usr/local/bin/a12z-powerkey.py`, `etc/systemd/system/a12z-powerkey.service` | side button blanks/wakes the screen through GNOME's screen saver interface (under Plasma: `kscreen-doctor --dpms`), a tap wakes the dark screen, 3 s after blanking the system suspends (s2idle) |
 | `usr/local/bin/a12z-tabletmode.py` + `.service` | tablet mode switch: a uinput device that reports `SW_TABLET_MODE` = 1 while no physical keyboard is attached (USB, Bluetooth or Smart Connector) and 0 while one is. KWin and GNOME take it through libinput (touch-sized controls, on-screen keyboard, rotation). Written for this repository on 2026-12-16 |
+| `usr/local/bin/a12z-globe-fkeys.py` + `.service` | F keys on the Smart Connector keyboard: Globe held + top row gives F1..F12 (left to right). The keyboard has no F keys or Fn layer of its own; Globe and the top row come from one input device, which this grabs and passes on through a uinput device (`A12Z Globe F keys`). Globe alone keeps its key (`KEY_KBD_LAYOUT_NEXT`, sent on release); letters and modifiers are not touched. Written for this repository on 2026-12-18 |
 | `etc/systemd/system.conf.d/10-a12z-stop-timeout.conf` | `DefaultTimeoutStopSec=10s`: the root shell on the USB serial console cannot be ended while nobody reads it, and shutdown or restart waited 90 s for it |
 | `usr/local/bin/a12z-autobrightness.py`, `etc/systemd/user/a12z-autobrightness.service` | KDE only: screen and keyboard brightness from the light sensor ([6.8](#68-kde-plasma)) |
 | `kde/etc/...` | KDE only: sddm, KWin, screen locker, KWallet and PowerDevil defaults ([6.8](#68-kde-plasma)) |
 | `usr/lib/systemd/system-sleep/a12z` | after resume, tells a12z-powerkey to switch the screen on (the kernel swallows the waking key press) |
 | `etc/systemd/logind.conf.d/a12z.conf` | logind ignores the power key (a12z-powerkey handles it) |
-| `etc/modules-load.d/a12z-uinput.conf` | loads `uinput` (a12z-powerkey's virtual wake key) |
+| `etc/modules-load.d/a12z-uinput.conf` | loads `uinput` (a12z-powerkey's virtual wake key, a12z-globe-fkeys, a12z-tabletmode) |
 | `usr/local/bin/a12z-gpu-thermal.py` + `.service` | limits the GPU's top performance states by die temperature (the firmware's own thermal limits are pinned by the driver) |
 | `usr/local/bin/a12z-input-boost.py` + `.service` | raises the CPU clock floor during input when frames arrive late |
 | `usr/local/sbin/a12z-udc-guard` + `.service` | keeps the USB gadget off the bus unless a USB host is attached (stopped 15-s stutters). The kernel has had a fix since; the service is still enabled on the device |

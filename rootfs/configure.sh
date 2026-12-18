@@ -56,6 +56,7 @@ log "mode $A12Z_MODE, user $A12Z_USER"
 
 # --- 1. files from the device snapshot ---------------------------------------
 inst() { install -D -m "$1" "$O/$2" "/$2"; }
+inst 644 etc/systemd/system/a12z-globe-fkeys.service
 inst 644 etc/systemd/system/a12z-gpu-thermal.service
 inst 644 etc/systemd/system/a12z-input-boost.service
 inst 644 etc/systemd/system/a12z-powerkey.service
@@ -80,6 +81,7 @@ inst 644 etc/firefox-esr/a12z-hwdec.js
 inst 644 usr/share/alsa/ucm2/Apple/dispext/dispext.conf
 inst 644 usr/share/alsa/ucm2/Apple/dispext/HiFi.conf
 inst 755 usr/lib/systemd/system-sleep/a12z
+inst 755 usr/local/bin/a12z-globe-fkeys.py
 inst 755 usr/local/bin/a12z-gpu-thermal.py
 inst 755 usr/local/bin/a12z-input-boost.py
 inst 755 usr/local/bin/a12z-powerkey.py
@@ -139,7 +141,7 @@ EOF
 fi
 
 # --- 5. services ---------------------------------------------------------------
-systemctl enable a12z-gpu-thermal.service a12z-input-boost.service a12z-powerkey.service \
+systemctl enable a12z-globe-fkeys.service a12z-gpu-thermal.service a12z-input-boost.service a12z-powerkey.service \
 	a12z-tabletmode.service a12z-udc-guard.service j417-rotate.service swapspace.service
 # speaker volume kept across restarts (session unit, for every user)
 systemctl --global enable j417-speakers-prime.service

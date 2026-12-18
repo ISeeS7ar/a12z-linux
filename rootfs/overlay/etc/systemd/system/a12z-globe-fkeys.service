@@ -1,0 +1,11 @@
+[Unit]
+Description=A12Z keyboard: Globe + top row gives F1..F12
+After=systemd-udevd.service
+
+[Service]
+ExecStart=/usr/local/bin/a12z-globe-fkeys.py
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
